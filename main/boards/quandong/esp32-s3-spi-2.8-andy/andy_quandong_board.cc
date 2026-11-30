@@ -7,6 +7,7 @@
 #include "config.h"
 #include "ble_scanner.h"
 #include "ble_audio_bridge.h"
+#include "improv_serial.h"
 #include "mcp_server.h"
 
 #include <esp_log.h>
@@ -221,6 +222,7 @@ public:
         InitializeButtons();
         InitializeBluetoothTools();
         InitializeBlePhoneAudio();
+        ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);
     }
 
