@@ -150,6 +150,8 @@ public:
         tts_tap_ = std::move(on_packet);
         tts_tap_clear_ = std::move(on_clear);
     }
+    // Silence the on-board speaker without touching the stored volume (timing is preserved).
+    void SetLocalOutputMuted(bool muted) { local_output_muted_ = muted; }
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
@@ -189,6 +191,7 @@ private:
     TaskHandle_t opus_codec_task_handle_ = nullptr;
     std::function<void(const AudioStreamPacket&)> tts_tap_;
     std::function<void()> tts_tap_clear_;
+    std::atomic<bool> local_output_muted_{false};
     std::mutex audio_queue_mutex_;
     std::condition_variable audio_queue_cv_;
     // Testing records up to AUDIO_TESTING_MAX_DURATION_MS, then swaps into the

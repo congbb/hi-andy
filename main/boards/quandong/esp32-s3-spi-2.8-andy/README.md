@@ -14,7 +14,7 @@ Pin map giữ nguyên (ILI9341V SPI, ES8311, PA enable IO1, backlight IO45).
 ```bash
 # ESP-IDF >= 6.0.1 (khuyến nghị release/v6.1)
 python scripts/build.py --list-wake-words | grep -i andy      # kiểm tra model có trong ESP-SR đang dùng
-python scripts/build.py quandong/esp32-s3-spi-2.8-andy --language en-US --wake-word wn9_hiandy_tts2
+python scripts/build.py quandong/esp32-s3-spi-2.8-andy --language vi-VN --wake-word wn9_hiandy_tts2
 idf.py flash monitor
 ```
 Hoặc `idf.py menuconfig` → Board Type → "Hi Andy - Quandong ESP32-S3 2.8-inch SPI LCD".

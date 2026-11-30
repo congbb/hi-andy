@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
@@ -349,6 +350,9 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        if (local_output_muted_) {
+            std::fill(task.pcm.begin(), task.pcm.end(), 0);
+        }
         codec_->OutputData(task.pcm);
 
         /* Update the last output time */

@@ -49,7 +49,6 @@ private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     Button boot_button_;
     LcdDisplay* display_ = nullptr;
-    int saved_volume_ = 0;
 
     void InitializeI2c() {
         i2c_master_bus_config_t i2c_bus_cfg = {
@@ -203,14 +202,8 @@ private:
             [](const AudioStreamPacket& p) { BleAudioBridge::GetInstance().Push(p); },
             []() { BleAudioBridge::GetInstance().Clear(); });
         bridge.OnConnectionChanged([this](bool connected) {
-            // Silence the on-board speaker while the phone is playing, restore afterwards.
-            auto* codec = GetAudioCodec();
-            if (connected) {
-                saved_volume_ = codec->output_volume();
-                codec->SetOutputVolume(0);
-            } else if (saved_volume_ > 0) {
-                codec->SetOutputVolume(saved_volume_);
-            }
+            // Silence the on-board speaker while the phone is playing (volume setting is untouched).
+            Application::GetInstance().GetAudioService().SetLocalOutputMuted(connected);
             if (display_) {
                 display_->ShowNotification(connected ? "Da noi dien thoai" : "Mat ket noi dien thoai", 3000);
             }

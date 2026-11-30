@@ -19,7 +19,7 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python scripts/build.py quandong/esp32-s3-spi-2.8-andy --language en-US --wake-word wn9_hiandy_tts2
+          python scripts/build.py quandong/esp32-s3-spi-2.8-andy --language vi-VN --wake-word wn9_hiandy_tts2
       - name: Collect binaries
         run: |
           mkdir out
