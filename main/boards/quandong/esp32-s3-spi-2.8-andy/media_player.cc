@@ -68,7 +68,7 @@ void Notify(const char* ascii, const char* vietnamese = nullptr) {
 bool FetchText(const std::string& url, std::string& out) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
     if (!http) return false;
-    http->SetTimeout(8000);
+    http->SetTimeout(10000);
     http->SetHeader("Accept-Encoding", "identity");
     http->SetHeader("X-Device-Id", DeviceId());
     if (!http->Open("GET", url)) return false;
@@ -356,6 +356,34 @@ void MediaPlayer::RegisterMcpTools() {
         "device code or how to activate the device for music, radio and podcasts. Read it out slowly.",
         PropertyList(),
         [](const PropertyList&) -> ToolResult { return DeviceId(); });
+
+    mcp.AddTool(
+        "self.web.search",
+        "Search the web for up-to-date or factual information you may not know or may have wrong: "
+        "current office holders and heads of state, news, prices, sports results, weather elsewhere, "
+        "Vietnamese administrative units after the province and commune mergers, laws, events, "
+        "product info. Use it whenever the answer must be accurate for today, instead of guessing. "
+        "query is a short search phrase (prefer Vietnamese keywords for Vietnam topics). "
+        "recent is optional: 'day', 'week', 'month' or 'year' to prefer fresh results. "
+        "The result is JSON with an optional 'answer' and up to 5 'results' (title, snippet, site). "
+        "Answer the user in one to three short spoken sentences based on the results and say which "
+        "site it came from; if the sources disagree or say nothing relevant, say so honestly.",
+        PropertyList({Property("query", kPropertyTypeString),
+                      Property("recent", kPropertyTypeString, std::string(""))}),
+        [](const PropertyList& properties) -> ToolResult {
+            auto query = properties["query"].value<std::string>();
+            auto recent = properties["recent"].value<std::string>();
+            std::string url = RelayBase() + "/search?q=" + UrlEncode(query);
+            if (!recent.empty()) url += "&recent=" + UrlEncode(recent);
+            Notify("Dang tra cuu...", "Đang tra cứu...");
+            std::string body;
+            if (!FetchText(url, body)) {
+                if (body == "not_activated") return std::unexpected(NotReachableMessage(body));
+                return std::unexpected(std::string("Web search is not available right now. Tell the user you "
+                                                   "could not look it up and answer only if you are sure."));
+            }
+            return body;
+        });
 
     mcp.AddTool(
         "self.media.stop",
