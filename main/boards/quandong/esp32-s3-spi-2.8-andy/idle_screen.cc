@@ -1,0 +1,636 @@
+#include "idle_screen.h"
+
+#include <esp_log.h>
+#include <lvgl.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <mutex>
+#include <vector>
+
+#include "application.h"
+#include "battery.h"
+#include "board.h"
+#include "config.h"
+#include "display/display.h"
+#include "home_info.h"
+#include "planner.h"
+
+#define TAG "IdleScreen"
+
+LV_FONT_DECLARE(qd_t12);
+LV_FONT_DECLARE(qd_t16);
+LV_FONT_DECLARE(qd_b20);
+LV_FONT_DECLARE(qd_n58);
+LV_FONT_DECLARE(qd_d76);
+
+namespace {
+
+// ---- palettes: light by day, dark in the evening -------------------------------------------------
+enum Role { R_NONE, R_BG, R_PANEL, R_PANEL_TEXT, R_TEXT, R_MUTED, R_CARD, R_BORDER, R_TILE, R_ACCENT, R_COUNT };
+const uint32_t kDay[R_COUNT] = {0x000000, 0xF2F5F3, 0x0F5C45, 0xF2F5F3, 0x12261E, 0x51675D,
+                                0xFFFFFF, 0xD5E0DA, 0xDDE9E3, 0x0F5C45};
+const uint32_t kNight[R_COUNT] = {0x000000, 0x0A1512, 0x0B2B22, 0xD5EBE2, 0xE6F2EC, 0x8CA69B,
+                                  0x12241D, 0x1D382E, 0x12241D, 0x3FD6A6};
+const uint32_t kAqiColor[6] = {0x2E9E5B, 0xC9A100, 0xE08A00, 0xD64545, 0x8E3FB0, 0x7A1F3A};
+const char* const kWeekday[7] = {"Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"};
+
+struct Styled {
+    lv_obj_t* obj;
+    Role bg = R_NONE, text = R_NONE, border = R_NONE;
+};
+
+// ---- messages from other tasks (applied in the LVGL timer) ---------------------------------------
+struct Pending {
+    std::mutex m;
+    bool toast_new = false;
+    std::string toast;
+    int toast_ms = 0;
+    bool alert_on = false, alert_new = false;
+    std::string alert_title, alert_sub;
+    bool np_on = false, np_new = false;
+    std::string np_title, np_kind;
+} P;
+
+std::atomic<bool> g_visible{false};
+std::atomic<int> g_level{0};
+
+// ---- widgets -------------------------------------------------------------------------------------
+std::vector<Styled> g_styled;
+lv_obj_t *g_root, *g_panel, *g_month, *g_day, *g_weekday, *g_divider, *g_lunar_cap, *g_lunar, *g_canchi;
+lv_obj_t *g_hh, *g_colon, *g_mm, *g_status;
+lv_obj_t *g_card, *g_icon, *g_temp, *g_hum, *g_desc;
+lv_obj_t *g_tile_hdr[2], *g_tile_val[2], *g_tile_box[2];
+lv_obj_t *g_foot;
+lv_obj_t *g_np, *g_np_text, *g_np_bar[4];
+lv_obj_t *g_alert, *g_alert_time, *g_alert_title, *g_alert_sub;
+lv_obj_t *g_toast, *g_toast_text;
+lv_timer_t* g_timer = nullptr;
+
+bool g_night = false;
+bool g_night_known = false;
+bool g_alert_shown = false;
+bool g_force = false;
+bool g_np_shown = false;
+int64_t g_toast_until = 0;
+uint32_t g_tick = 0;
+uint32_t g_info_version = 0;
+float g_level_smooth = 0;
+int g_last_refresh_tick = -1000;
+int g_icon_kind = -1;
+int g_icon_day = -1;
+std::string g_cache_hh, g_cache_mm, g_cache_day, g_cache_month, g_cache_wd, g_cache_status;
+
+uint32_t Color(Role r) { return (g_night ? kNight : kDay)[r]; }
+
+void Track(lv_obj_t* o, Role bg, Role text = R_NONE, Role border = R_NONE) {
+    g_styled.push_back({o, bg, text, border});
+}
+
+lv_obj_t* Plain(lv_obj_t* parent, int x, int y, int w, int h) {
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+lv_obj_t* Box(lv_obj_t* parent, int x, int y, int w, int h, int radius, Role bg) {
+    lv_obj_t* o = Plain(parent, x, y, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    Track(o, bg);
+    return o;
+}
+
+lv_obj_t* Label(lv_obj_t* parent, const lv_font_t* font, Role color, const char* text = "") {
+    lv_obj_t* l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_label_set_text(l, text);
+    Track(l, R_NONE, color);
+    return l;
+}
+
+lv_obj_t* FixedColor(lv_obj_t* parent, int x, int y, int w, int h, int radius, uint32_t color) {
+    lv_obj_t* o = Plain(parent, x, y, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    return o;
+}
+
+void ApplyTheme() {
+    for (auto& s : g_styled) {
+        if (s.bg != R_NONE) lv_obj_set_style_bg_color(s.obj, lv_color_hex(Color(s.bg)), 0);
+        if (s.text != R_NONE) lv_obj_set_style_text_color(s.obj, lv_color_hex(Color(s.text)), 0);
+        if (s.border != R_NONE) lv_obj_set_style_border_color(s.obj, lv_color_hex(Color(s.border)), 0);
+    }
+    g_icon_kind = -1;  // the moon's cut-out uses the card colour: draw the icon again
+}
+
+// ---- weather icon, built from a few shapes -------------------------------------------------------
+void Cloud(lv_obj_t* parent, int x, int y, uint32_t color) {
+    FixedColor(parent, x + 2, y + 8, 12, 12, LV_RADIUS_CIRCLE, color);
+    FixedColor(parent, x + 7, y + 3, 16, 16, LV_RADIUS_CIRCLE, color);
+    FixedColor(parent, x + 16, y + 8, 12, 12, LV_RADIUS_CIRCLE, color);
+    FixedColor(parent, x + 2, y + 10, 24, 10, 5, color);
+}
+
+void BuildIcon(int icon, bool day) {
+    lv_obj_clean(g_icon);
+    uint32_t card = Color(R_CARD);
+    auto sun = [&](int x, int y, int d) {
+        FixedColor(g_icon, x, y, d, d, LV_RADIUS_CIRCLE, 0xF2A100);
+    };
+    auto moon = [&](int x, int y, int d) {
+        FixedColor(g_icon, x, y, d, d, LV_RADIUS_CIRCLE, 0xF3E7B0);
+        FixedColor(g_icon, x + d / 2, y - d / 6, d - 2, d - 2, LV_RADIUS_CIRCLE, card);
+    };
+    switch (icon) {
+        case 0:
+            if (day) {
+                lv_obj_t* halo = FixedColor(g_icon, 0, 0, 28, 28, LV_RADIUS_CIRCLE, 0xF2A100);
+                lv_obj_set_style_bg_opa(halo, LV_OPA_30, 0);
+                sun(6, 6, 16);
+            } else {
+                moon(5, 5, 18);
+            }
+            break;
+        case 1:
+            if (day) sun(0, 0, 14); else moon(0, 0, 14);
+            Cloud(g_icon, 0, 8, 0xAAB8C2);
+            break;
+        case 2:
+            Cloud(g_icon, 0, 4, 0x9AA9B3);
+            break;
+        case 3:
+            for (int i = 0; i < 3; ++i) FixedColor(g_icon, 3, 6 + i * 7, 22, 3, 2, 0x9AA9B3);
+            break;
+        case 4:
+            Cloud(g_icon, 0, 0, 0x8FA0AB);
+            for (int i = 0; i < 3; ++i) FixedColor(g_icon, 6 + i * 7, 19, 3, 7, 2, 0x3C8DE0);
+            break;
+        case 5:
+            Cloud(g_icon, 0, 0, 0x6B7A85);
+            FixedColor(g_icon, 12, 17, 4, 9, 1, 0xF2C200);
+            break;
+        default:
+            Cloud(g_icon, 0, 0, 0x9AA9B3);
+            for (int i = 0; i < 3; ++i) FixedColor(g_icon, 6 + i * 8, 21, 4, 4, LV_RADIUS_CIRCLE, 0x7FB4E8);
+            break;
+    }
+}
+
+// ---- building the screen -------------------------------------------------------------------------
+void MakeTile(int i, int x) {
+    g_tile_box[i] = Box(g_root, x, 172, 77, 38, 8, R_TILE);
+    g_tile_hdr[i] = Label(g_tile_box[i], &qd_t12, R_MUTED);
+    lv_obj_align(g_tile_hdr[i], LV_ALIGN_TOP_MID, 0, 3);
+    g_tile_val[i] = Label(g_tile_box[i], &qd_t16, R_TEXT);
+    lv_obj_align(g_tile_val[i], LV_ALIGN_BOTTOM_MID, 0, -2);
+}
+
+void Build() {
+    g_root = Plain(lv_screen_active(), 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    lv_obj_set_style_bg_opa(g_root, LV_OPA_COVER, 0);
+    Track(g_root, R_BG);
+    lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+
+    // left: the desk-calendar page
+    g_panel = Box(g_root, 0, 0, 132, DISPLAY_HEIGHT, 0, R_PANEL);
+    g_month = Label(g_panel, &qd_t16, R_PANEL_TEXT, "Tháng --");
+    lv_obj_align(g_month, LV_ALIGN_TOP_MID, 0, 10);
+    g_day = Label(g_panel, &qd_d76, R_PANEL_TEXT, "--");
+    lv_obj_align(g_day, LV_ALIGN_TOP_MID, 0, 28);
+    g_weekday = Label(g_panel, &qd_b20, R_PANEL_TEXT, "");
+    lv_obj_align(g_weekday, LV_ALIGN_TOP_MID, 0, 122);
+    g_divider = Box(g_panel, 26, 156, 80, 1, 0, R_PANEL_TEXT);
+    lv_obj_set_style_bg_opa(g_divider, LV_OPA_40, 0);
+    g_lunar_cap = Label(g_panel, &qd_t12, R_PANEL_TEXT, "Âm lịch");
+    lv_obj_align(g_lunar_cap, LV_ALIGN_TOP_MID, 0, 164);
+    g_lunar = Label(g_panel, &qd_b20, R_PANEL_TEXT, "--/--");
+    lv_obj_align(g_lunar, LV_ALIGN_TOP_MID, 0, 178);
+    g_canchi = Label(g_panel, &qd_t12, R_PANEL_TEXT, "");
+    lv_obj_align(g_canchi, LV_ALIGN_TOP_MID, 0, 206);
+
+    // right: status line, clock, weather
+    g_status = Label(g_root, &qd_t12, R_MUTED);
+    lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_status, 168);
+    lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(g_status, 140, 8);
+
+    lv_obj_t* row = Plain(g_root, 142, 26, 172, 72);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 1, 0);
+    g_hh = Label(row, &qd_n58, R_TEXT, "--");
+    g_colon = Label(row, &qd_n58, R_ACCENT, ":");
+    g_mm = Label(row, &qd_n58, R_TEXT, "--");
+
+    g_card = Box(g_root, 146, 104, 164, 60, 10, R_CARD);
+    lv_obj_set_style_border_width(g_card, 1, 0);
+    Track(g_card, R_CARD, R_NONE, R_BORDER);
+    g_icon = Plain(g_card, 10, 6, 28, 28);
+    g_temp = Label(g_card, &qd_b20, R_TEXT, "--°C");
+    lv_obj_set_pos(g_temp, 46, 5);
+    g_hum = Label(g_card, &qd_t12, R_MUTED, "");
+    lv_obj_align(g_hum, LV_ALIGN_TOP_RIGHT, -9, 10);
+    g_desc = Label(g_card, &qd_t12, R_MUTED, "Đang cập nhật...");
+    lv_label_set_long_mode(g_desc, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_desc, 144);
+    lv_obj_set_pos(g_desc, 10, 38);
+
+    MakeTile(0, 146);
+    MakeTile(1, 233);
+
+    g_foot = Label(g_root, &qd_t12, R_ACCENT, "");
+    lv_label_set_long_mode(g_foot, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(g_foot, 164);
+    lv_obj_set_style_text_align(g_foot, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(g_foot, 146, 216);
+
+    // now-playing strip, covers the holiday line while something plays
+    g_np = Box(g_root, 146, 213, 164, 24, 8, R_ACCENT);
+    lv_obj_add_flag(g_np, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 4; ++i) {
+        g_np_bar[i] = FixedColor(g_np, 9 + i * 6, 6, 3, 12, 1, 0xFFFFFF);
+    }
+    g_np_text = Label(g_np, &qd_t12, R_NONE, "");
+    lv_obj_set_style_text_color(g_np_text, lv_color_hex(g_night ? 0x06231A : 0xFFFFFF), 0);
+    lv_label_set_long_mode(g_np_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(g_np_text, 124);
+    lv_obj_set_pos(g_np_text, 36, 4);
+
+    // alarm / timer alert
+    g_alert = FixedColor(g_root, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, 0xE08A00);
+    lv_obj_add_flag(g_alert, LV_OBJ_FLAG_HIDDEN);
+    g_alert_time = lv_label_create(g_alert);
+    lv_obj_set_style_text_font(g_alert_time, &qd_n58, 0);
+    lv_obj_set_style_text_color(g_alert_time, lv_color_hex(0x1A1200), 0);
+    lv_label_set_text(g_alert_time, "--:--");
+    lv_obj_align(g_alert_time, LV_ALIGN_TOP_MID, 0, 28);
+    g_alert_title = lv_label_create(g_alert);
+    lv_obj_set_style_text_font(g_alert_title, &qd_b20, 0);
+    lv_obj_set_style_text_color(g_alert_title, lv_color_hex(0x1A1200), 0);
+    lv_label_set_long_mode(g_alert_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_alert_title, 290);
+    lv_obj_set_style_text_align(g_alert_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(g_alert_title, LV_ALIGN_TOP_MID, 0, 108);
+    g_alert_sub = lv_label_create(g_alert);
+    lv_obj_set_style_text_font(g_alert_sub, &qd_t16, 0);
+    lv_obj_set_style_text_color(g_alert_sub, lv_color_hex(0x1A1200), 0);
+    lv_label_set_long_mode(g_alert_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_alert_sub, 290);
+    lv_obj_set_style_text_align(g_alert_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(g_alert_sub, LV_ALIGN_TOP_MID, 0, 140);
+    lv_obj_t* hint = lv_label_create(g_alert);
+    lv_obj_set_style_text_font(hint, &qd_t16, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x1A1200), 0);
+    lv_label_set_text(hint, "Nhấn nút BOOT để tắt");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -22);
+
+    // short messages
+    g_toast = FixedColor(g_root, 12, 190, 296, 40, 12, 0x1E2B26);
+    lv_obj_set_style_bg_opa(g_toast, LV_OPA_90, 0);
+    lv_obj_add_flag(g_toast, LV_OBJ_FLAG_HIDDEN);
+    g_toast_text = lv_label_create(g_toast);
+    lv_obj_set_style_text_font(g_toast_text, &qd_t16, 0);
+    lv_obj_set_style_text_color(g_toast_text, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_long_mode(g_toast_text, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_toast_text, 276);
+    lv_obj_set_style_text_align(g_toast_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(g_toast_text);
+
+    ApplyTheme();
+    ESP_LOGI(TAG, "Home screen built");
+}
+
+// ---- updating ------------------------------------------------------------------------------------
+void SetIfChanged(lv_obj_t* label, std::string& cache, const std::string& text) {
+    if (cache != text) {
+        cache = text;
+        lv_label_set_text(label, text.c_str());
+    }
+}
+
+bool ReadClock(struct tm* t) {
+    time_t now = time(nullptr);
+    localtime_r(&now, t);
+    return t->tm_year >= 124;
+}
+
+void UpdateClock(const struct tm& t, bool valid, bool colon_on) {
+    char buf[24];
+    if (valid) {
+        snprintf(buf, sizeof(buf), "%02d", t.tm_hour);
+        SetIfChanged(g_hh, g_cache_hh, buf);
+        snprintf(buf, sizeof(buf), "%02d", t.tm_min);
+        SetIfChanged(g_mm, g_cache_mm, buf);
+        snprintf(buf, sizeof(buf), "%02d", t.tm_mday);
+        SetIfChanged(g_day, g_cache_day, buf);
+        snprintf(buf, sizeof(buf), "Tháng %d", t.tm_mon + 1);
+        SetIfChanged(g_month, g_cache_month, buf);
+        SetIfChanged(g_weekday, g_cache_wd, kWeekday[t.tm_wday % 7]);
+    }
+    lv_obj_set_style_text_opa(g_colon, colon_on ? LV_OPA_COVER : LV_OPA_20, 0);
+}
+
+void UpdateInfo(const HomeData& d, const struct tm& t, bool time_ok) {
+    char buf[96];
+    if (d.valid && d.lunar_d > 0) {
+        snprintf(buf, sizeof(buf), "%d/%d", d.lunar_d, d.lunar_m);
+        lv_label_set_text(g_lunar, buf);
+        lv_label_set_text(g_lunar_cap, d.lunar_leap ? "Âm lịch · nhuận" : "Âm lịch");
+        lv_label_set_text(g_canchi, d.can_chi.c_str());
+    }
+    if (d.valid && d.has_wx) {
+        snprintf(buf, sizeof(buf), "%d°C", d.temp);
+        lv_label_set_text(g_temp, buf);
+        snprintf(buf, sizeof(buf), "Ẩm %d%%", d.hum);
+        lv_label_set_text(g_hum, buf);
+        snprintf(buf, sizeof(buf), "%s · %s", d.desc.c_str(), d.city.c_str());
+        lv_label_set_text(g_desc, buf);
+        if (g_icon_kind != d.icon || g_icon_day != d.is_day) {
+            g_icon_kind = d.icon;
+            g_icon_day = d.is_day;
+            BuildIcon(d.icon, d.is_day != 0);
+        }
+        // tile 1: rain
+        if (d.rain_in >= 1 && d.rain_in <= 12) {
+            lv_label_set_text(g_tile_hdr[0], "Mưa sau");
+            snprintf(buf, sizeof(buf), "%d giờ", d.rain_in);
+        } else {
+            lv_label_set_text(g_tile_hdr[0], "Mưa sắp tới");
+            snprintf(buf, sizeof(buf), "%d%%", d.pop3);
+        }
+        lv_label_set_text(g_tile_val[0], buf);
+        // tile 2: air quality, or UV when the air service has no reading
+        if (d.aqi >= 0) {
+            lv_label_set_text(g_tile_hdr[1], "Không khí");
+            snprintf(buf, sizeof(buf), "AQI %d", d.aqi);
+            lv_label_set_text(g_tile_val[1], buf);
+            int lv = std::clamp(d.aqi_lv, 0, 5);
+            lv_obj_set_style_text_color(g_tile_val[1], lv_color_hex(kAqiColor[lv]), 0);
+        } else {
+            lv_label_set_text(g_tile_hdr[1], "Chỉ số UV");
+            snprintf(buf, sizeof(buf), "%d", d.uv);
+            lv_label_set_text(g_tile_val[1], buf);
+            lv_obj_set_style_text_color(g_tile_val[1], lv_color_hex(Color(R_TEXT)), 0);
+        }
+    } else {
+        lv_label_set_text(g_temp, "--°C");
+        lv_label_set_text(g_hum, "");
+        lv_label_set_text(g_desc, d.valid ? "Chưa có thời tiết" : "Đang cập nhật...");
+    }
+    // holiday line
+    if (d.valid && d.holiday_days >= 0 && !d.holiday.empty()) {
+        std::string name = d.holiday == "Tết Nguyên Đán" ? "Tết" : d.holiday;
+        if (d.holiday_days == 0) {
+            snprintf(buf, sizeof(buf), "Hôm nay: %s", d.holiday.c_str());
+        } else if (d.holiday_days == 1) {
+            snprintf(buf, sizeof(buf), "Ngày mai: %s", d.holiday.c_str());
+        } else {
+            snprintf(buf, sizeof(buf), "Còn %d ngày đến %s", d.holiday_days, name.c_str());
+        }
+        lv_label_set_text(g_foot, buf);
+    } else {
+        lv_label_set_text(g_foot, "");
+    }
+    (void)t;
+    (void)time_ok;
+}
+
+void UpdateStatus() {
+    std::string s = Planner::GetInstance().StatusText();
+    int pct = Battery::Percent();
+    if (pct >= 0) {
+        char b[16];
+        snprintf(b, sizeof(b), "Pin %d%%", pct);
+        if (!s.empty()) s += "   ";
+        s += b;
+    }
+    SetIfChanged(g_status, g_cache_status, s);
+}
+
+void UpdateEqualizer() {
+    float lvl = static_cast<float>(g_level.load()) / 100.0f;
+    g_level_smooth = std::max(lvl, g_level_smooth * 0.8f);
+    float v = 0.2f + 0.8f * g_level_smooth;
+    for (int i = 0; i < 4; ++i) {
+        float wobble = 0.55f + 0.45f * sinf(g_tick * 0.9f + i * 1.9f);
+        int h = 3 + static_cast<int>(15.0f * v * wobble);
+        lv_obj_set_size(g_np_bar[i], 3, h);
+        lv_obj_set_pos(g_np_bar[i], 9 + i * 6, 20 - h);
+    }
+}
+
+void SetBrightness(bool dim) {
+    auto* backlight = Board::GetInstance().GetBacklight();
+    if (!backlight) return;
+    if (dim) {
+        backlight->SetBrightness(40);
+    } else {
+        backlight->RestoreBrightness();
+    }
+}
+
+void Show(bool night) {
+    if (!g_root) Build();
+    g_night = night;
+    g_night_known = true;
+    ApplyTheme();
+    lv_obj_set_style_text_color(g_np_text, lv_color_hex(night ? 0x06231A : 0xFFFFFF), 0);
+    g_cache_hh = g_cache_mm = g_cache_day = g_cache_month = g_cache_wd = g_cache_status = "?";
+    g_info_version = 0;
+    g_force = true;
+    lv_obj_remove_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_root);
+    g_visible = true;
+    SetBrightness(night);
+}
+
+void Hide() {
+    if (g_root) lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+    g_visible = false;
+    SetBrightness(false);
+}
+
+void OnTick(lv_timer_t*) {
+    ++g_tick;
+    auto state = Application::GetInstance().GetDeviceState();
+
+    // messages from other tasks
+    bool alert_on, alert_new, toast_new, np_on, np_new;
+    std::string alert_title, alert_sub, toast, np_title, np_kind;
+    int toast_ms;
+    {
+        std::lock_guard<std::mutex> lock(P.m);
+        alert_on = P.alert_on;
+        alert_new = P.alert_new;
+        alert_title = P.alert_title;
+        alert_sub = P.alert_sub;
+        P.alert_new = false;
+        toast_new = P.toast_new;
+        toast = P.toast;
+        toast_ms = P.toast_ms;
+        P.toast_new = false;
+        np_on = P.np_on;
+        np_new = P.np_new;
+        np_title = P.np_title;
+        np_kind = P.np_kind;
+        P.np_new = false;
+    }
+
+    struct tm t;
+    bool time_ok = ReadClock(&t);
+    bool night = time_ok && (t.tm_hour >= 18 || t.tm_hour < 6);
+    bool want = alert_on || state == kDeviceStateIdle;
+
+    if (want && !g_visible) {
+        Show(night);
+    } else if (!want && g_visible) {
+        Hide();
+    }
+    if (!g_visible) return;
+
+    if (g_night_known && night != g_night) {
+        g_night = night;
+        ApplyTheme();
+        lv_obj_set_style_text_color(g_np_text, lv_color_hex(night ? 0x06231A : 0xFFFFFF), 0);
+        SetBrightness(night);
+        g_info_version = 0;  // redraw the card so the icon matches the new theme
+    }
+
+    // alert
+    if (alert_new || (alert_on != g_alert_shown)) {
+        g_alert_shown = alert_on;
+        if (alert_on) {
+            lv_label_set_text(g_alert_title, alert_title.c_str());
+            lv_label_set_text(g_alert_sub, alert_sub.c_str());
+            lv_obj_remove_flag(g_alert, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(g_alert);
+        } else {
+            lv_obj_add_flag(g_alert, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (g_alert_shown && g_tick % 5 == 0) {
+        char buf[8] = "--:--";
+        if (time_ok) snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+        lv_label_set_text(g_alert_time, buf);
+        bool bright = (g_tick / 5) % 2 == 0;
+        lv_obj_set_style_bg_color(g_alert, lv_color_hex(bright ? 0xE08A00 : 0xF2A52B), 0);
+    }
+
+    // now playing
+    if (np_new || np_on != g_np_shown) {
+        g_np_shown = np_on;
+        if (np_on) {
+            std::string text = np_kind == "radio" ? "Radio: " : np_kind == "podcast" ? "Podcast: " : "";
+            lv_label_set_text(g_np_text, (text + np_title).c_str());
+            lv_obj_remove_flag(g_np, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_np, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (g_np_shown) UpdateEqualizer();
+
+    // toast
+    if (toast_new) {
+        lv_label_set_text(g_toast_text, toast.c_str());
+        lv_obj_center(g_toast_text);
+        lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_toast);
+        g_toast_until = static_cast<int64_t>(g_tick) + toast_ms / 100;
+    }
+    if (g_toast_until && static_cast<int64_t>(g_tick) >= g_toast_until) {
+        g_toast_until = 0;
+        lv_obj_add_flag(g_toast, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // clock, every half second
+    if (g_tick % 5 == 0 || g_force) {
+        UpdateClock(t, time_ok, (g_tick / 5) % 2 == 0);
+    }
+    // slow things, once a second
+    if (g_tick % 10 == 0 || g_force) {
+        g_force = false;
+        UpdateStatus();
+        HomeData d = HomeInfo::GetInstance().Get();
+        if (time_ok && d.valid && d.d != t.tm_mday && static_cast<int>(g_tick) - g_last_refresh_tick > 600) {
+            g_last_refresh_tick = static_cast<int>(g_tick);
+            HomeInfo::GetInstance().RequestRefresh();   // a new day: lunar date and holiday count change
+        }
+        if (d.version != g_info_version || g_info_version == 0) {
+            g_info_version = d.version ? d.version : 1;
+            UpdateInfo(d, t, time_ok);
+        }
+    }
+}
+
+int LevelOf(const std::vector<int16_t>& pcm) {
+    if (pcm.empty()) return 0;
+    double sum = 0;
+    for (int16_t v : pcm) sum += static_cast<double>(v) * v;
+    double rms = std::sqrt(sum / pcm.size());
+    if (rms < 1.0) return 0;
+    double db = 20.0 * std::log10(rms / 32768.0);
+    return static_cast<int>(std::clamp((db + 50.0) / 45.0, 0.0, 1.0) * 100.0);
+}
+
+}  // namespace
+
+namespace IdleScreen {
+
+void Init(Display* display) {
+    Application::GetInstance().GetAudioService().SetPcmTap([](const std::vector<int16_t>& pcm) {
+        g_level.store(LevelOf(pcm));
+    });
+    if (!display) return;
+    DisplayLockGuard lock(display);
+    if (!g_timer) g_timer = lv_timer_create(OnTick, 100, nullptr);
+}
+
+bool Visible() { return g_visible.load(); }
+
+void Toast(const std::string& text, int duration_ms) {
+    std::lock_guard<std::mutex> lock(P.m);
+    P.toast = text;
+    P.toast_ms = duration_ms > 0 ? duration_ms : 3000;
+    P.toast_new = true;
+}
+
+void ShowAlert(const std::string& title, const std::string& sub) {
+    std::lock_guard<std::mutex> lock(P.m);
+    P.alert_on = true;
+    P.alert_new = true;
+    P.alert_title = title;
+    P.alert_sub = sub;
+}
+
+void HideAlert() {
+    std::lock_guard<std::mutex> lock(P.m);
+    P.alert_on = false;
+}
+
+void SetNowPlaying(const std::string& title, const std::string& kind) {
+    std::lock_guard<std::mutex> lock(P.m);
+    P.np_on = true;
+    P.np_new = true;
+    P.np_title = title;
+    P.np_kind = kind;
+}
+
+void ClearNowPlaying() {
+    std::lock_guard<std::mutex> lock(P.m);
+    P.np_on = false;
+}
+
+}  // namespace IdleScreen

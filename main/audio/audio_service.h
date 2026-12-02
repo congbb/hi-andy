@@ -150,6 +150,11 @@ public:
         tts_tap_ = std::move(on_packet);
         tts_tap_clear_ = std::move(on_clear);
     }
+    // Optional tap: receives every block of decoded PCM just before it is sent to the speaker
+    // (used by the Otto music visualizer). Called from the audio output task: keep it short.
+    void SetPcmTap(std::function<void(const std::vector<int16_t>&)> on_pcm) {
+        pcm_tap_ = std::move(on_pcm);
+    }
     // Silence the on-board speaker without touching the stored volume (timing is preserved).
     void SetLocalOutputMuted(bool muted) { local_output_muted_ = muted; }
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
@@ -191,6 +196,7 @@ private:
     TaskHandle_t opus_codec_task_handle_ = nullptr;
     std::function<void(const AudioStreamPacket&)> tts_tap_;
     std::function<void()> tts_tap_clear_;
+    std::function<void(const std::vector<int16_t>&)> pcm_tap_;
     std::atomic<bool> local_output_muted_{false};
     std::mutex audio_queue_mutex_;
     std::condition_variable audio_queue_cv_;

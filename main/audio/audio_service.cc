@@ -350,6 +350,9 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        if (pcm_tap_) {
+            pcm_tap_(task.pcm);
+        }
         if (local_output_muted_) {
             std::fill(task.pcm.begin(), task.pcm.end(), 0);
         }

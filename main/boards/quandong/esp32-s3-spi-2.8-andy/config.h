@@ -54,4 +54,10 @@
 #define DISPLAY_BACKLIGHT_PIN          GPIO_NUM_45
 #define DISPLAY_BACKLIGHT_OUTPUT_INVERT false
 
+// Battery gauge on the home screen. Only turn this on if the board really has a battery wired to an
+// ADC pin through a resistor divider (check the schematic). Put the pin number below and, if the
+// divider is not 1:2, BATTERY_DIVIDER as well. Left off, the screen simply shows no battery.
+// #define BATTERY_ADC_GPIO  GPIO_NUM_9
+// #define BATTERY_DIVIDER   2.0f
+
 #endif // _BOARD_CONFIG_H_

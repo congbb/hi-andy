@@ -30,3 +30,14 @@ GATT notify; web app `docs/andy-app/index.html` giải mã và phát, âm thanh 
 Khi điện thoại đang nối, loa trên mạch tự tắt tiếng và bật lại khi ngắt.
 Giới hạn: cần mở trang web trên điện thoại (Android Chrome; iPhone dùng Bluefy), trễ khoảng 0,3-0,5 s.
 Chưa kiểm thử trên mạch thật.
+
+
+
+## Màn hình chờ, nhắc giờ, nhạc (bản 2.x)
+- **Màn hình chờ** (`idle_screen.cc`): tờ lịch có ngày, giờ, âm lịch, thời tiết theo vị trí (relay đoán thành phố từ IP của mạch,
+  hoặc nói "đổi thời tiết sang Đà Nẵng"), khả năng mưa, chỉ số không khí (AQI), đếm ngược đến Tết hoặc ngày lễ,
+  thẻ "đang phát". Sáng về ban ngày, tối và giảm đèn nền sau 18 giờ. Nói "Hi Andy" hoặc nhấn BOOT là chuyển sang trợ lý.
+- **Báo thức và hẹn giờ** (`planner.cc`): nói "đặt báo thức 6 giờ 30 sáng", "hẹn giờ 15 phút". Nhấn BOOT để tắt chuông.
+- **Nhạc, radio, podcast** (`media_player.cc`): dùng chung relay với Otto, cần được kích hoạt trong trang admin.
+- **Pin**: bật bằng `BATTERY_ADC_GPIO` trong `config.h` nếu mạch có đo pin.
+- Font tiếng Việt đủ dấu `qd_*.c` tạo bằng lv_font_conv từ Inter (OFL).

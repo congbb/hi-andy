@@ -9,7 +9,12 @@
 #include "ble_audio_bridge.h"
 #include "improv_serial.h"
 #include "mcp_server.h"
+#include "home_info.h"
+#include "idle_screen.h"
+#include "media_player.h"
+#include "planner.h"
 
+#include <cstdio>
 #include <esp_log.h>
 #include <esp_lcd_panel_vendor.h>
 #include <driver/i2c_master.h>
@@ -43,6 +48,21 @@ static const ili9341_lcd_init_cmd_t vendor_specific_init[] = {
     {0xE1, (uint8_t []){0x00, 0x0A, 0x0F, 0x04, 0x11, 0x08, 0x36, 0x58, 0x4D, 0x07, 0x10, 0x0C, 0x32, 0x34, 0x0F}, 15, 0},
     {0, (uint8_t []){0}, 0x11, 0},
     {0, (uint8_t []){0}, 0x29, 0},
+};
+
+// Same screen as the stock one, but short notifications are also drawn on the home screen, which
+// otherwise covers them.
+class AndyDisplay : public SpiLcdDisplay {
+public:
+    using SpiLcdDisplay::SpiLcdDisplay;
+    void ShowNotification(const char* notification, int duration_ms = 3000) override {
+        SpiLcdDisplay::ShowNotification(notification, duration_ms);
+        if (notification) IdleScreen::Toast(notification, duration_ms);
+    }
+    void ShowNotification(const std::string& notification, int duration_ms = 3000) override {
+        SpiLcdDisplay::ShowNotification(notification, duration_ms);
+        IdleScreen::Toast(notification, duration_ms);
+    }
 };
 
 class AndyQuandongBoard : public WifiBoard {
@@ -98,6 +118,15 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            // An alarm or timer that is ringing, or music that is playing, is stopped first.
+            if (Planner::GetInstance().Ringing()) {
+                Planner::GetInstance().StopRinging();
+                return;
+            }
+            if (MediaPlayer::GetInstance().IsActive()) {
+                MediaPlayer::GetInstance().Stop();
+                return;
+            }
             app.ToggleChatState();
         });
     }
@@ -138,7 +167,7 @@ private:
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
         esp_lcd_panel_disp_on_off(panel, true);
 
-        display_ = new SpiLcdDisplay(panel_io, panel,
+        display_ = new AndyDisplay(panel_io, panel,
             DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
             DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
@@ -196,6 +225,57 @@ private:
             });
     }
 
+    // Where the weather comes from. By default the relay works out the city from this board's IP address.
+    void InitializeHomeTools() {
+        auto& mcp = McpServer::GetInstance();
+        mcp.AddTool(
+            "self.weather.set_city",
+            "Choose the city used for the weather, air quality and rain on the home screen, e.g. "
+            "'doi thoi tiet sang Da Nang'. Pass an empty city to go back to automatic detection by location. "
+            "Give the city name without extra words.",
+            PropertyList({Property("city", kPropertyTypeString, std::string(""))}),
+            [](const PropertyList& properties) -> ToolResult {
+                auto city = properties["city"].value<std::string>();
+                HomeInfo::SetCity(city);
+                return city.empty() ? std::string("Weather location is automatic again")
+                                    : std::string("Weather city set to ") + city;
+            });
+        mcp.AddTool(
+            "self.weather.get",
+            "Get the current weather, rain chance, air quality, lunar date and next holiday for the place where "
+            "this device is (JSON). Use when the user asks about the weather, rain, air quality, the lunar date "
+            "or how many days until Tet.",
+            PropertyList(),
+            [](const PropertyList&) -> ToolResult {
+                HomeData d = HomeInfo::GetInstance().Get();
+                if (!d.valid) return std::unexpected(std::string("Weather is not loaded yet, try again in a minute"));
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddStringToObject(root, "city", d.city.c_str());
+                if (d.has_wx) {
+                    cJSON_AddNumberToObject(root, "temperature_c", d.temp);
+                    cJSON_AddNumberToObject(root, "feels_like_c", d.feels);
+                    cJSON_AddNumberToObject(root, "humidity_percent", d.hum);
+                    cJSON_AddStringToObject(root, "sky", d.desc.c_str());
+                    cJSON_AddNumberToObject(root, "rain_chance_next_3h_percent", d.pop3);
+                    cJSON_AddNumberToObject(root, "hours_until_rain", d.rain_in);
+                    cJSON_AddNumberToObject(root, "uv_index_today", d.uv);
+                    cJSON_AddNumberToObject(root, "high_today_c", d.tmax);
+                    cJSON_AddNumberToObject(root, "low_today_c", d.tmin);
+                    if (d.aqi >= 0) cJSON_AddNumberToObject(root, "air_quality_us_aqi", d.aqi);
+                }
+                char lunar[48];
+                snprintf(lunar, sizeof(lunar), "%d/%d am lich nam %s", d.lunar_d, d.lunar_m, d.can_chi.c_str());
+                cJSON_AddStringToObject(root, "lunar_date", lunar);
+                cJSON_AddStringToObject(root, "next_holiday", d.holiday.c_str());
+                cJSON_AddNumberToObject(root, "days_to_next_holiday", d.holiday_days);
+                char* text = cJSON_PrintUnformatted(root);
+                std::string json = text ? text : "{}";
+                cJSON_free(text);
+                cJSON_Delete(root);
+                return json;
+            });
+    }
+
     // Mirror assistant speech to a phone over BLE; the phone plays it on its own Bluetooth speaker.
     void InitializeBlePhoneAudio() {
         auto& bridge = BleAudioBridge::GetInstance();
@@ -222,6 +302,12 @@ public:
         InitializeButtons();
         InitializeBluetoothTools();
         InitializeBlePhoneAudio();
+        InitializeHomeTools();
+        MediaPlayer::RegisterMcpTools();
+        Planner::RegisterMcpTools();
+        Planner::GetInstance().Start();
+        HomeInfo::GetInstance().Start();
+        IdleScreen::Init(display_);
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);
     }
