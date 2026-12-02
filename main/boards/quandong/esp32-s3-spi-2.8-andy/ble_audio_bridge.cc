@@ -14,11 +14,11 @@
 
 #define TAG "BleAudioBridge"
 
-// a1d70001-6b0a-4c1e-9f3e-5a0d1a0e0001 (service), ...0002 (audio notify) -- NimBLE wants little endian.
+// a1d70011-6b0a-4c1e-9f3e-5a0d1a0e0001 (service, Quandong; Otto uses a1d70001), ...0012 (audio notify) -- NimBLE wants little endian.
 static const ble_uuid128_t kServiceUuid = BLE_UUID128_INIT(
-    0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x01, 0x00, 0xd7, 0xa1);
+    0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x11, 0x00, 0xd7, 0xa1);
 static const ble_uuid128_t kAudioUuid = BLE_UUID128_INIT(
-    0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x02, 0x00, 0xd7, 0xa1);
+    0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x12, 0x00, 0xd7, 0xa1);
 
 static constexpr size_t kMaxQueuedFrames = 400;  // ~24 s of 60 ms frames
 static constexpr size_t kHeaderSize = 6;
@@ -60,7 +60,7 @@ void BleAudioBridge::RegisterServices() {
 void BleAudioBridge::StartAdvertising() {
     struct ble_hs_adv_fields fields = {};
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    const char* name = "Hi-Andy";
+    const char* name = "ES3C28P";
     fields.name = reinterpret_cast<const uint8_t*>(name);
     fields.name_len = strlen(name);
     fields.name_is_complete = 1;
@@ -84,7 +84,7 @@ void BleAudioBridge::StartAdvertising() {
     if (rc != 0 && rc != BLE_HS_EALREADY) {
         ESP_LOGE(TAG, "adv_start failed: %d", rc);
     } else {
-        ESP_LOGI(TAG, "Advertising as Hi-Andy");
+        ESP_LOGI(TAG, "Advertising as ES3C28P");
     }
 }
 

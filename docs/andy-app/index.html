@@ -32,7 +32,8 @@
 
   <div class="card">
     <p id="warn"></p>
-    <button id="go">Kết nối với mạch</button>
+    <button id="go-otto">Kết nối Otto Robot</button>
+    <button id="go-qd" style="margin-top:8px">Kết nối ES3C28P Cảm Ứng</button>
     <button id="stop" class="stop" style="display:none;margin-top:8px">Ngắt kết nối</button>
   </div>
 
@@ -46,15 +47,19 @@
     <b>Cách dùng</b>
     <ol>
       <li>Trên điện thoại, ghép và kết nối loa Bluetooth như bình thường.</li>
-      <li>Mở trang này bằng Chrome (Android), bấm "Kết nối với mạch", chọn <b>Hi-Andy</b>.</li>
+      <li>Mở trang này bằng Chrome (Android), bấm "Kết nối với mạch", bấm đúng nút của mạch bạn đang dùng (Otto Robot hoặc ES3C28P Cảm Ứng) và chọn thiết bị hiện ra.</li>
       <li>Nói "Hi Andy" với mạch. Tiếng trả lời sẽ phát ra loa. Loa trên mạch tự tắt tiếng khi đang nối điện thoại.</li>
     </ol>
     <p class="sub" style="margin-top:10px">Giữ màn hình điện thoại sáng và trang này ở phía trước. iPhone: dùng trình duyệt Bluefy (Safari không hỗ trợ).</p>
   </div>
 </main>
 <script>
-const SERVICE = 'a1d70001-6b0a-4c1e-9f3e-5a0d1a0e0001';
-const CHAR    = 'a1d70002-6b0a-4c1e-9f3e-5a0d1a0e0001';
+const BOARDS = {
+  otto: { name: 'Otto Robot',        service: 'a1d70001-6b0a-4c1e-9f3e-5a0d1a0e0001', char: 'a1d70002-6b0a-4c1e-9f3e-5a0d1a0e0001' },
+  qd:   { name: 'ES3C28P Cảm Ứng', service: 'a1d70011-6b0a-4c1e-9f3e-5a0d1a0e0001', char: 'a1d70012-6b0a-4c1e-9f3e-5a0d1a0e0001' }
+};
+const GO = ['go-otto', 'go-qd'];
+const showGo = on => GO.forEach(i => $(i).style.display = on ? '' : 'none');
 const $ = id => document.getElementById(id);
 
 let device, ctx, decoder, nextTime = 0, lastArrival = 0, frames = 0, wakeLock = null;
@@ -65,7 +70,7 @@ function setStatus(text, on){ $('status').textContent = text; $('dot').className
 if (!navigator.bluetooth || !window.AudioDecoder) {
   $('warn').style.display = 'block';
   $('warn').textContent = 'Trình duyệt này chưa hỗ trợ. Hãy dùng Chrome trên Android (hoặc Bluefy trên iPhone).';
-  $('go').disabled = true;
+  GO.forEach(i => $(i).disabled = true);
 }
 
 function ensureDecoder(rate){
@@ -115,30 +120,32 @@ function onNotify(ev){
   frames++; $('frames').textContent = frames;
 }
 
-async function connect(){
+async function connect(key){
+  const B = BOARDS[key];
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
-    setStatus('Đang tìm mạch...', false);
-    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    setStatus('Đang tìm ' + B.name + '...', false);
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [B.service] }] });
     device.addEventListener('gattserverdisconnected', () => {
       setStatus('Mất kết nối', false);
-      $('go').style.display = ''; $('stop').style.display = 'none';
+      showGo(true); $('stop').style.display = 'none';
     });
     const server = await device.gatt.connect();
-    const svc = await server.getPrimaryService(SERVICE);
-    const ch = await svc.getCharacteristic(CHAR);
+    const svc = await server.getPrimaryService(B.service);
+    const ch = await svc.getCharacteristic(B.char);
     ch.addEventListener('characteristicvaluechanged', onNotify);
     await ch.startNotifications();
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
-    setStatus('Đã kết nối ' + (device.name || 'Hi-Andy'), true);
-    $('go').style.display = 'none'; $('stop').style.display = '';
+    setStatus('Đã kết nối ' + B.name, true);
+    showGo(false); $('stop').style.display = '';
   } catch (e) {
     setStatus('Lỗi: ' + (e.message || e), false);
   }
 }
 
-$('go').onclick = connect;
+$('go-otto').onclick = () => connect('otto');
+$('go-qd').onclick = () => connect('qd');
 $('stop').onclick = () => { if (device && device.gatt.connected) device.gatt.disconnect(); if (wakeLock) wakeLock.release(); };
 </script>
 </body>

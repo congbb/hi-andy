@@ -71,7 +71,7 @@ bool BleScanner::Initialize() {
     BleAudioBridge::GetInstance().RegisterServices();
     ble_hs_cfg.sync_cb = OnSync;
     ble_hs_cfg.reset_cb = OnReset;
-    ble_svc_gap_device_name_set("Hi-Andy");
+    ble_svc_gap_device_name_set("ES3C28P");
     nimble_port_freertos_init(HostTask);
 
     EventBits_t bits = xEventGroupWaitBits(events_, kSyncedBit, pdFALSE, pdTRUE, pdMS_TO_TICKS(5000));

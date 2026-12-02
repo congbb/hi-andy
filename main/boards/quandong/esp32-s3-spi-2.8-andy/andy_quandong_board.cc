@@ -289,7 +289,7 @@ private:
                 display_->ShowNotification(connected ? "Da noi dien thoai" : "Mat ket noi dien thoai", 3000);
             }
         });
-        // Start the BLE host now so the phone can find "Hi-Andy" right after boot.
+        // Start the BLE host now so the phone can find "ES3C28P" right after boot.
         BleScanner::GetInstance().Initialize();
     }
 
