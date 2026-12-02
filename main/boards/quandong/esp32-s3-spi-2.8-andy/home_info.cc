@@ -87,7 +87,7 @@ void HomeInfo::Start() {
     started_ = true;
     setenv("TZ", "UTC-7", 1);  // Vietnam until the relay tells us where the board really is
     tzset();
-    xTaskCreate(TaskEntry, "home_info", 6144, this, 2, nullptr);
+    xTaskCreate(TaskEntry, "home_info", 10240, this, 2, nullptr);  // HTTPS needs a big stack
 }
 
 HomeData HomeInfo::Get() {
@@ -135,6 +135,7 @@ bool HomeInfo::FetchOnce() {
         return false;
     }
     auto status = http->GetStatusCode();
+    ESP_LOGI(TAG, "GET %s -> %d", url.c_str(), status ? *status : -1);
     std::string body;
     if (status && *status == 200) {
         std::array<char, 512> buf;

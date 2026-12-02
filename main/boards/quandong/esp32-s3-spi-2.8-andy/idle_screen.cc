@@ -77,7 +77,8 @@ bool g_force = false;
 bool g_np_shown = false;
 int64_t g_toast_until = 0;
 uint32_t g_tick = 0;
-uint32_t g_info_version = 0;
+constexpr uint32_t kRedraw = 0xFFFFFFFFu;   // 'draw the info again no matter what'
+uint32_t g_info_version = kRedraw;
 float g_level_smooth = 0;
 int g_last_refresh_tick = -1000;
 int g_icon_kind = -1;
@@ -447,7 +448,7 @@ void Show(bool night) {
     ApplyTheme();
     lv_obj_set_style_text_color(g_np_text, lv_color_hex(night ? 0x06231A : 0xFFFFFF), 0);
     g_cache_hh = g_cache_mm = g_cache_day = g_cache_month = g_cache_wd = g_cache_status = "?";
-    g_info_version = 0;
+    g_info_version = kRedraw;
     g_force = true;
     lv_obj_remove_flag(g_root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(g_root);
@@ -504,7 +505,7 @@ void OnTick(lv_timer_t*) {
         ApplyTheme();
         lv_obj_set_style_text_color(g_np_text, lv_color_hex(night ? 0x06231A : 0xFFFFFF), 0);
         SetBrightness(night);
-        g_info_version = 0;  // redraw the card so the icon matches the new theme
+        g_info_version = kRedraw;  // redraw the card so the icon matches the new theme
     }
 
     // alert
@@ -568,8 +569,8 @@ void OnTick(lv_timer_t*) {
             g_last_refresh_tick = static_cast<int>(g_tick);
             HomeInfo::GetInstance().RequestRefresh();   // a new day: lunar date and holiday count change
         }
-        if (d.version != g_info_version || g_info_version == 0) {
-            g_info_version = d.version ? d.version : 1;
+        if (d.version != g_info_version) {
+            g_info_version = d.version;
             UpdateInfo(d, t, time_ok);
         }
     }
