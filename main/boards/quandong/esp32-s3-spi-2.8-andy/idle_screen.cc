@@ -31,10 +31,10 @@ namespace {
 
 // ---- palettes: light by day, dark in the evening -------------------------------------------------
 enum Role { R_NONE, R_BG, R_PANEL, R_PANEL_TEXT, R_TEXT, R_MUTED, R_CARD, R_BORDER, R_TILE, R_ACCENT, R_COUNT };
-const uint32_t kDay[R_COUNT] = {0x000000, 0xF2F5F3, 0x0F5C45, 0xF2F5F3, 0x12261E, 0x51675D,
-                                0xFFFFFF, 0xD5E0DA, 0xDDE9E3, 0x0F5C45};
-const uint32_t kNight[R_COUNT] = {0x000000, 0x0A1512, 0x0B2B22, 0xD5EBE2, 0xE6F2EC, 0x8CA69B,
-                                  0x12241D, 0x1D382E, 0x12241D, 0x3FD6A6};
+const uint32_t kDay[R_COUNT] = {0x000000, 0xF2F5F3, 0xFFC83D, 0x3A2600, 0x12261E, 0x51675D,
+                                0xFFFFFF, 0xD5E0DA, 0xFFF1C9, 0xA66A00};
+const uint32_t kNight[R_COUNT] = {0x000000, 0x120F08, 0x2E2208, 0xFFD66B, 0xF2EBDD, 0xA89B7C,
+                                  0x1D1810, 0x3A3020, 0x1D1810, 0xFFC83D};
 const uint32_t kAqiColor[6] = {0x2E9E5B, 0xC9A100, 0xE08A00, 0xD64545, 0x8E3FB0, 0x7A1F3A};
 const char* const kWeekday[7] = {"Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"};
 
@@ -189,9 +189,9 @@ void BuildIcon(int icon, bool day) {
 
 // ---- building the screen -------------------------------------------------------------------------
 void MakeTile(int i, int x) {
-    g_tile_box[i] = Box(g_root, x, 172, 77, 38, 8, R_TILE);
+    g_tile_box[i] = Box(g_root, x, 162, 77, 44, 8, R_TILE);
     g_tile_hdr[i] = Label(g_tile_box[i], &qd_t12, R_MUTED);
-    lv_obj_align(g_tile_hdr[i], LV_ALIGN_TOP_MID, 0, 3);
+    lv_obj_align(g_tile_hdr[i], LV_ALIGN_TOP_MID, 0, 2);
     g_tile_val[i] = Label(g_tile_box[i], &qd_t16, R_TEXT);
     lv_obj_align(g_tile_val[i], LV_ALIGN_BOTTOM_MID, 0, -2);
 }
@@ -205,19 +205,19 @@ void Build() {
     // left: the desk-calendar page
     g_panel = Box(g_root, 0, 0, 132, DISPLAY_HEIGHT, 0, R_PANEL);
     g_month = Label(g_panel, &qd_t16, R_PANEL_TEXT, "Tháng --");
-    lv_obj_align(g_month, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_align(g_month, LV_ALIGN_TOP_MID, 0, 16);
     g_day = Label(g_panel, &qd_d76, R_PANEL_TEXT, "--");
-    lv_obj_align(g_day, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_align(g_day, LV_ALIGN_TOP_MID, 0, 46);
     g_weekday = Label(g_panel, &qd_b20, R_PANEL_TEXT, "");
-    lv_obj_align(g_weekday, LV_ALIGN_TOP_MID, 0, 122);
-    g_divider = Box(g_panel, 26, 156, 80, 1, 0, R_PANEL_TEXT);
+    lv_obj_align(g_weekday, LV_ALIGN_TOP_MID, 0, 114);
+    g_divider = Box(g_panel, 26, 154, 80, 1, 0, R_PANEL_TEXT);
     lv_obj_set_style_bg_opa(g_divider, LV_OPA_40, 0);
     g_lunar_cap = Label(g_panel, &qd_t12, R_PANEL_TEXT, "Âm lịch");
-    lv_obj_align(g_lunar_cap, LV_ALIGN_TOP_MID, 0, 164);
+    lv_obj_align(g_lunar_cap, LV_ALIGN_TOP_MID, 0, 162);
     g_lunar = Label(g_panel, &qd_b20, R_PANEL_TEXT, "--/--");
-    lv_obj_align(g_lunar, LV_ALIGN_TOP_MID, 0, 178);
+    lv_obj_align(g_lunar, LV_ALIGN_TOP_MID, 0, 180);
     g_canchi = Label(g_panel, &qd_t12, R_PANEL_TEXT, "");
-    lv_obj_align(g_canchi, LV_ALIGN_TOP_MID, 0, 206);
+    lv_obj_align(g_canchi, LV_ALIGN_TOP_MID, 0, 210);
 
     // right: status line, clock, weather
     g_status = Label(g_root, &qd_t12, R_MUTED);
@@ -226,7 +226,7 @@ void Build() {
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(g_status, 140, 8);
 
-    lv_obj_t* row = Plain(g_root, 142, 26, 172, 72);
+    lv_obj_t* row = Plain(g_root, 142, 30, 172, 50);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, 1, 0);
@@ -234,18 +234,18 @@ void Build() {
     g_colon = Label(row, &qd_n58, R_ACCENT, ":");
     g_mm = Label(row, &qd_n58, R_TEXT, "--");
 
-    g_card = Box(g_root, 146, 104, 164, 60, 10, R_CARD);
+    g_card = Box(g_root, 146, 90, 164, 64, 10, R_CARD);
     lv_obj_set_style_border_width(g_card, 1, 0);
     Track(g_card, R_CARD, R_NONE, R_BORDER);
-    g_icon = Plain(g_card, 10, 6, 28, 28);
+    g_icon = Plain(g_card, 10, 8, 28, 28);
     g_temp = Label(g_card, &qd_b20, R_TEXT, "--°C");
-    lv_obj_set_pos(g_temp, 46, 5);
+    lv_obj_set_pos(g_temp, 46, 4);
     g_hum = Label(g_card, &qd_t12, R_MUTED, "");
-    lv_obj_align(g_hum, LV_ALIGN_TOP_RIGHT, -9, 10);
+    lv_obj_align(g_hum, LV_ALIGN_TOP_RIGHT, -9, 11);
     g_desc = Label(g_card, &qd_t12, R_MUTED, "Đang cập nhật...");
     lv_label_set_long_mode(g_desc, LV_LABEL_LONG_DOT);
     lv_obj_set_width(g_desc, 144);
-    lv_obj_set_pos(g_desc, 10, 38);
+    lv_obj_set_pos(g_desc, 10, 40);
 
     MakeTile(0, 146);
     MakeTile(1, 233);
@@ -257,16 +257,16 @@ void Build() {
     lv_obj_set_pos(g_foot, 146, 216);
 
     // now-playing strip, covers the holiday line while something plays
-    g_np = Box(g_root, 146, 213, 164, 24, 8, R_ACCENT);
+    g_np = Box(g_root, 146, 211, 164, 24, 8, R_ACCENT);
     lv_obj_add_flag(g_np, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < 4; ++i) {
         g_np_bar[i] = FixedColor(g_np, 9 + i * 6, 6, 3, 12, 1, 0xFFFFFF);
     }
     g_np_text = Label(g_np, &qd_t12, R_NONE, "");
-    lv_obj_set_style_text_color(g_np_text, lv_color_hex(g_night ? 0x06231A : 0xFFFFFF), 0);
+    lv_obj_set_style_text_color(g_np_text, lv_color_hex(g_night ? 0x3A2600 : 0xFFFFFF), 0);
     lv_label_set_long_mode(g_np_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(g_np_text, 124);
-    lv_obj_set_pos(g_np_text, 36, 4);
+    lv_obj_set_pos(g_np_text, 36, 3);
 
     // alarm / timer alert
     g_alert = FixedColor(g_root, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, 0xE08A00);
