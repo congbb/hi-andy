@@ -47,19 +47,10 @@ std::string Str(const cJSON* obj, const char* key) {
     return cJSON_IsString(it) && it->valuestring ? it->valuestring : "";
 }
 
-// POSIX TZ strings count east of UTC as negative: +07:00 is "UTC-7".
-void ApplyTimezone(int utc_seconds) {
-    char sign = utc_seconds >= 0 ? '-' : '+';
-    int a = utc_seconds >= 0 ? utc_seconds : -utc_seconds;
-    char buf[24];
-    if (a % 3600) {
-        snprintf(buf, sizeof(buf), "UTC%c%d:%02d", sign, a / 3600, (a % 3600) / 60);
-    } else {
-        snprintf(buf, sizeof(buf), "UTC%c%d", sign, a / 3600);
-    }
-    setenv("TZ", buf, 1);
-    tzset();
-}
+// The OTA reply (ota.cc) already shifts the clock by the server's timezone offset, so the system
+// clock holds local wall time and TZ stays UTC. Applying the relay's offset here as well would
+// show the time 7 hours ahead.
+void ApplyTimezone(int) {}
 }  // namespace
 
 HomeInfo& HomeInfo::GetInstance() {
@@ -85,8 +76,6 @@ void HomeInfo::SetCity(const std::string& city) {
 void HomeInfo::Start() {
     if (started_) return;
     started_ = true;
-    setenv("TZ", "UTC-7", 1);  // Vietnam until the relay tells us where the board really is
-    tzset();
     xTaskCreate(TaskEntry, "home_info", 10240, this, 2, nullptr);  // HTTPS needs a big stack
 }
 
