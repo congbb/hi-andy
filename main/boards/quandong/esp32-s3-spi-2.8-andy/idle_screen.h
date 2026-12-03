@@ -25,6 +25,8 @@ void ClearNowPlaying();
 // own server (the OTA address saved in NVS key wifi/ota_url), then the board restarts.
 // BOOT click while the page is open steps through the 4 touch directions (for a first-time setup).
 bool HandleBoot();                                        // true when the page used the BOOT click
+bool HandleBootLong();                                    // BOOT held: opens the server page / confirms (no-touch boards)
+void SetHasTouch(bool has_touch);                         // false on the ES3N28P (no touch panel)
 void SetTouchModeHandler(std::function<void(int)> fn, int initial_mode);
 
 }  // namespace IdleScreen

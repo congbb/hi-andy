@@ -501,6 +501,9 @@ lv_obj_t *g_pk_btn[2] = {nullptr, nullptr};
 lv_obj_t* g_pk_close = nullptr;
 std::atomic<bool> g_pk_open{false};
 std::atomic<bool> g_boot_req{false};
+std::atomic<bool> g_boot_long_req{false};
+bool g_has_touch = true;     // false on boards without a touch panel: the server page is driven by BOOT
+int g_pk_sel = 0;            // no-touch: 0 = xiaozhi.me, 1 = own server, 2 = close
 uint32_t g_pk_idle = 0;
 int g_touch_mode = 0;
 std::function<void(int)> g_touch_cb;
@@ -531,7 +534,17 @@ void PickerPaint() {
         lv_obj_t* l = lv_obj_get_child(g_pk_btn[i], 0);
         lv_obj_set_style_text_color(l, lv_color_hex(on ? 0x3A2600 : 0x12261E), 0);
     }
-    snprintf(buf, sizeof(buf), "Cảm ứng lệch? Bấm BOOT để đổi hướng (%d/4)", g_touch_mode + 1);
+    if (g_has_touch) {
+        snprintf(buf, sizeof(buf), "Cảm ứng lệch? Bấm BOOT để đổi hướng (%d/4)", g_touch_mode + 1);
+    } else {
+        snprintf(buf, sizeof(buf), "BOOT: bấm để chuyển mục, giữ 2 giây để chọn");
+        for (int i = 0; i < 2; i++) {
+            lv_obj_set_style_border_width(g_pk_btn[i], g_pk_sel == i ? 5 : 2, 0);
+            if (g_pk_sel == i) lv_obj_set_style_border_color(g_pk_btn[i], lv_color_hex(0x12261E), 0);
+        }
+        lv_obj_set_style_border_width(g_pk_close, g_pk_sel == 2 ? 4 : 2, 0);
+        lv_obj_set_style_border_color(g_pk_close, lv_color_hex(g_pk_sel == 2 ? 0x12261E : 0xC9D4CE), 0);
+    }
     lv_label_set_text(g_pk_hint, buf);
 }
 
@@ -540,8 +553,7 @@ void PickerClose() {
     g_pk_open = false;
 }
 
-void OnPickServer(lv_event_t* e) {
-    int want = (int)(intptr_t)lv_event_get_user_data(e);
+void DoPickServer(int want) {
     if (CurrentServer() == want) return;
     {
         Settings s("wifi", true);
@@ -559,6 +571,8 @@ void OnPickServer(lv_event_t* e) {
     lv_timer_t* t = lv_timer_create(PickerRestart, want == 1 ? 5000 : 2500, nullptr);
     lv_timer_set_repeat_count(t, 1);
 }
+
+void OnPickServer(lv_event_t* e) { DoPickServer((int)(intptr_t)lv_event_get_user_data(e)); }
 
 void OnPickClose(lv_event_t*) { PickerClose(); }
 
@@ -636,6 +650,7 @@ void PickerOpen() {
     lv_obj_set_pos(g_pk_cur, 16, 44);
     lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);
     lv_obj_set_style_text_color(g_pk_cur, lv_color_hex(0x51675D), 0);
+    g_pk_sel = (CurrentServer() == 1) ? 0 : 1;   // start on the other server: BOOT hold switches to it
     PickerPaint();
     lv_obj_remove_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(g_pk);
@@ -649,12 +664,27 @@ void OnRootLongPress(lv_event_t*) {
 
 // every 100 ms while the page is open: red dot, BOOT clicks, close after 10 s without touching
 void PickerTick() {
+    if (g_boot_long_req.exchange(false)) {
+        if (!g_pk_open) {
+            PickerOpen();
+            return;
+        }
+        if (!g_has_touch) {                       // hold BOOT = confirm the highlighted item
+            g_pk_idle = 0;
+            if (g_pk_sel == 2 || CurrentServer() == g_pk_sel) PickerClose(); else DoPickServer(g_pk_sel);
+            return;
+        }
+    }
     if (!g_pk_open) return;
     if (g_boot_req.exchange(false)) {
-        g_touch_mode = (g_touch_mode + 1) % 4;
-        Settings s("andy", true);
-        s.SetInt("touch_mode", g_touch_mode);
-        if (g_touch_cb) g_touch_cb(g_touch_mode);
+        if (g_has_touch) {
+            g_touch_mode = (g_touch_mode + 1) % 4;
+            Settings s("andy", true);
+            s.SetInt("touch_mode", g_touch_mode);
+            if (g_touch_cb) g_touch_cb(g_touch_mode);
+        } else {
+            g_pk_sel = (g_pk_sel + 1) % 3;
+        }
         PickerPaint();
         g_pk_idle = 0;
     }
@@ -843,6 +873,14 @@ void Init(Display* display) {
 }
 
 bool Visible() { return g_visible.load(); }
+
+bool HandleBootLong() {
+    if (!g_visible.load() && !g_pk_open.load()) return false;   // only from the home screen / server page
+    g_boot_long_req = true;
+    return true;
+}
+
+void SetHasTouch(bool has_touch) { g_has_touch = has_touch; }
 
 bool HandleBoot() {
     if (!g_pk_open.load()) return false;

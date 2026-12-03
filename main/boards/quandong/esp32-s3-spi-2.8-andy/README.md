@@ -47,3 +47,10 @@ Chưa kiểm thử trên mạch thật.
 Chạm và giữ màn hình chờ khoảng 1,2 giây để mở trang "Máy chủ trợ lý": chọn xiaozhi.me hoặc go.bonion.cloud
 (`https://go.bonion.cloud/ota/`, lưu vào NVS `wifi/ota_url`), mạch tự khởi động lại. Nếu chạm lệch vị trí,
 mở trang này, đặt ngón tay xuống và bấm BOOT cho tới khi chấm đỏ nằm dưới ngón tay (4 hướng, được lưu lại).
+
+
+## Bản không cảm ứng (ES3N28P)
+Cùng một firmware chạy được cho cả ES3C28P (có cảm ứng) và ES3N28P (không cảm ứng): lúc khởi động mạch dò chip cảm ứng
+FT6336G (địa chỉ I2C 0x38); không thấy thì bỏ qua cảm ứng. Trên mạch không cảm ứng, chọn máy chủ bằng nút BOOT:
+giữ BOOT 2 giây ở màn hình chờ để mở trang "Máy chủ trợ lý", bấm BOOT để chuyển mục (xiaozhi.me / go.bonion.cloud / Đóng),
+giữ BOOT 2 giây để chọn. Trang tự đóng sau 10 giây không thao tác.

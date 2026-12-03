@@ -137,6 +137,28 @@ private:
         tp_cfg.flags.swap_xy = 1;
         tp_cfg.flags.mirror_x = 0;
         tp_cfg.flags.mirror_y = 0;
+        // ES3N28P has no touch panel. Pulse the touch reset, then look for the FT6336G (address 0x38);
+        // if nobody answers this is the no-touch board: skip touch and let BOOT drive the server page.
+        {
+            gpio_config_t rst = {};
+            rst.pin_bit_mask = 1ULL << TOUCH_RST_PIN;
+            rst.mode = GPIO_MODE_OUTPUT;
+            gpio_config(&rst);
+            gpio_set_level(TOUCH_RST_PIN, 0);
+            vTaskDelay(pdMS_TO_TICKS(20));
+            gpio_set_level(TOUCH_RST_PIN, 1);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            bool found = false;
+            for (int i = 0; i < 3 && !found; i++) {
+                found = i2c_master_probe(codec_i2c_bus_, 0x38, pdMS_TO_TICKS(100)) == ESP_OK;
+                if (!found) vTaskDelay(pdMS_TO_TICKS(50));
+            }
+            if (!found) {
+                ESP_LOGW(TAG, "No touch controller on the I2C bus: this is the no-touch board");
+                IdleScreen::SetHasTouch(false);
+                return;
+            }
+        }
         esp_lcd_panel_io_handle_t tp_io = nullptr;
         esp_lcd_panel_io_i2c_config_t tp_io_cfg = ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
         tp_io_cfg.scl_speed_hz = 400 * 1000;
@@ -145,6 +167,7 @@ private:
             esp_lcd_touch_new_i2c_ft5x06(tp_io, &tp_cfg, &touch_) != ESP_OK) {
             ESP_LOGE(TAG, "Touch controller not available, continuing without touch");
             touch_ = nullptr;
+            IdleScreen::SetHasTouch(false);
             return;
         }
         const lvgl_port_touch_cfg_t touch_cfg = {
@@ -161,6 +184,8 @@ private:
     }
 
     void InitializeButtons() {
+        // Hold BOOT for 2 s on the home screen: opens the server page (needed on the no-touch board).
+        boot_button_.OnLongPress([]() { IdleScreen::HandleBootLong(); });
         // 与 bread-compact-wifi 一致：启动期间按下 BOOT 进入配网，否则切换对话状态
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
