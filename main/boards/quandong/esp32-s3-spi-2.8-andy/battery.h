@@ -88,11 +88,11 @@ public:
         if (st.smooth >= 4.22f) st.charging = true;  // above what a resting cell can show
         volts = st.smooth;
         // While charging the cell voltage is pushed up by the charger; take that off.
-        // Measured: 65% shown while charging became 58% unplugged, so the lift is about 0.20 V. It shrinks
-        // towards the end of charging (constant-voltage phase), so fade it out between 4.10 V and 4.20 V.
+        // Measured: 65% -> 58% and 85% -> 75% when unplugged, so the lift is about 0.19 V and stays that
+        // way until nearly full. Only fade it out between 4.15 V and 4.22 V (end of charge).
         if (st.charging) {
-            float lift = 0.20f;
-            if (volts > 4.10f) lift = volts >= 4.20f ? 0.04f : 0.20f - (volts - 4.10f) * 1.6f;
+            float lift = 0.19f;
+            if (volts > 4.15f) lift = volts >= 4.22f ? 0.05f : 0.19f - (volts - 4.15f) * 2.0f;
             volts -= lift;
         }
         // Single lithium cell, resting voltage to percent.
