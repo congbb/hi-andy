@@ -9,7 +9,10 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <vector>
+
 #include "application.h"
+#include "board.h"
 #include "assets/lang_config.h"
 #include "idle_screen.h"
 #include "mcp_server.h"
@@ -21,6 +24,57 @@
 namespace {
 constexpr int64_t kRingSeconds = 60;
 constexpr int64_t kSoundEveryUs = 2500000;
+
+volatile bool g_alarm_task_running = false;
+
+// Tiếng bíp báo thức: sóng vuông biên độ tối đa, 4 tiếng bíp (2 tần số xen kẽ) rồi nghỉ ngắn.
+void AlarmSoundTask(void* arg) {
+    Planner* planner = static_cast<Planner*>(arg);
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    const int rate = codec->output_sample_rate();
+    const int saved_volume = codec->output_volume();
+    codec->SetOutputVolume(100);
+
+    auto write_tone = [&](int freq, int ms) {
+        int total = rate * ms / 1000;
+        int half = rate / (2 * freq);
+        if (half < 1) half = 1;
+        const int chunk = rate / 50;  // 20 ms
+        int done = 0;
+        while (done < total && planner->Ringing()) {
+            int n = total - done < chunk ? total - done : chunk;
+            std::vector<int16_t> buf(n);
+            for (int i = 0; i < n; i++) {
+                buf[i] = (((done + i) / half) & 1) ? 32000 : -32000;
+            }
+            codec->OutputData(buf);
+            done += n;
+        }
+    };
+    auto write_silence = [&](int ms) {
+        int total = rate * ms / 1000;
+        const int chunk = rate / 50;
+        int done = 0;
+        while (done < total && planner->Ringing()) {
+            int n = total - done < chunk ? total - done : chunk;
+            std::vector<int16_t> buf(n, 0);
+            codec->OutputData(buf);
+            done += n;
+        }
+    };
+
+    while (planner->Ringing()) {
+        codec->EnableOutput(true);  // bộ đếm giờ tiết kiệm điện của audio có thể đã tắt loa
+        for (int i = 0; i < 4 && planner->Ringing(); i++) {
+            write_tone((i & 1) ? 2600 : 2000, 140);
+            write_silence(90);
+        }
+        write_silence(600);
+    }
+    codec->SetOutputVolume(saved_volume);
+    g_alarm_task_running = false;
+    vTaskDelete(nullptr);
+}
 
 bool TimeValid(struct tm* out) {
     time_t now = time(nullptr);
@@ -205,6 +259,10 @@ void Planner::Ring(const std::string& title, const std::string& sub) {
     next_sound_us_ = 0;
     IdleScreen::ShowAlert(title, sub);
     ESP_LOGI(TAG, "Ringing: %s", title.c_str());
+    if (!g_alarm_task_running) {
+        g_alarm_task_running = true;
+        xTaskCreate(AlarmSoundTask, "alarm_snd", 4096, this, 5, nullptr);
+    }
 }
 
 void Planner::Tick() {
@@ -254,10 +312,6 @@ void Planner::Tick() {
     if (ringing_) {
         if (now_us >= ring_until_us_) {
             StopRinging();
-        } else if (now_us >= next_sound_us_) {
-            next_sound_us_ = now_us + kSoundEveryUs;
-            Application::GetInstance().Schedule(
-                []() { Application::GetInstance().PlaySound(Lang::Sounds::OGG_EXCLAMATION); });
         }
     }
 }
