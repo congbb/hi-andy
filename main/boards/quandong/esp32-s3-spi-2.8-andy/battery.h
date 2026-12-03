@@ -17,7 +17,13 @@
 #endif
 
 class Battery {
+    struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; };
+    static St& State() { static St st; return st; }
 public:
+    // The board has no pin that tells us the charger is on (TP4054 CHRG is not wired to a GPIO), so
+    // "charging" is guessed from the voltage: it jumps up when USB is plugged in and drops when pulled.
+    static bool Charging() { return State().charging; }
+
     // 0..100, or -1 when there is no reading.
     static int Percent() {
         static adc_oneshot_unit_handle_t unit = nullptr;
@@ -62,6 +68,27 @@ public:
             mv = raw * 3100 / 4095;
         }
         float volts = mv * BATTERY_DIVIDER / 1000.0f;
+        St& st = State();
+        if (!st.have) {
+            st.have = true;
+            st.prev = st.smooth = volts;
+        } else {
+            float jump = volts - st.prev;           // sampled every ~5 s
+            if (jump >= 0.07f) {                    // USB plugged in
+                st.charging = true;
+                st.smooth = volts;
+            } else if (jump <= -0.07f) {            // USB pulled out (or a heavy load started)
+                st.charging = false;
+                st.smooth = volts;
+            } else {
+                st.smooth = st.smooth * 0.7f + volts * 0.3f;
+            }
+            st.prev = volts;
+        }
+        if (st.smooth >= 4.22f) st.charging = true;  // above what a resting cell can show
+        volts = st.smooth;
+        // While charging the cell voltage is pushed up by the charger; take that off.
+        if (st.charging) volts -= 0.15f;
         // Single lithium cell, resting voltage to percent.
         static const float v[] = {3.30f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
         static const int p[] = {0, 5, 12, 25, 45, 62, 78, 92, 100};
@@ -84,6 +111,7 @@ public:
 #else
 class Battery {
 public:
+    static bool Charging() { return false; }
     static int Percent() { return -1; }
 };
 #endif

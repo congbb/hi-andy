@@ -67,6 +67,8 @@ lv_obj_t *g_root, *g_panel, *g_month, *g_day, *g_weekday, *g_divider, *g_lunar_c
 lv_obj_t *g_hh, *g_colon, *g_mm, *g_status;
 lv_obj_t *g_bat_body, *g_bat_fill, *g_bat_nub, *g_bat_pct;
 int g_bat_last = -2;
+int g_bat_chg_last = -1;
+lv_obj_t* g_bat_bolt = nullptr;
 lv_obj_t *g_card, *g_icon, *g_temp, *g_hum, *g_desc;
 lv_obj_t *g_tile_hdr[2], *g_tile_val[2], *g_tile_box[2];
 lv_obj_t *g_foot;
@@ -242,6 +244,14 @@ void Build() {
     lv_obj_set_style_border_opa(g_bat_body, LV_OPA_COVER, 0);
     Track(g_bat_body, R_NONE, R_NONE, R_MUTED);
     g_bat_fill = FixedColor(g_bat_body, 1, 1, 18, 8, 2, 0x2E9E5B);
+    static const lv_point_precise_t kBolt[] = {{6, 0}, {1, 6}, {5, 6}, {3, 11}, {8, 4}, {4, 4}, {6, 0}};
+    g_bat_bolt = lv_line_create(g_bat_body);
+    lv_line_set_points(g_bat_bolt, kBolt, 7);
+    lv_obj_set_style_line_width(g_bat_bolt, 2, 0);
+    lv_obj_set_style_line_color(g_bat_bolt, lv_color_hex(0xFFB000), 0);
+    lv_obj_set_style_line_rounded(g_bat_bolt, true, 0);
+    lv_obj_set_pos(g_bat_bolt, 6, -1);
+    lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
     g_bat_nub = Box(g_root, 312, 12, 2, 6, 1, R_MUTED);
     lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
@@ -433,6 +443,12 @@ void UpdateStatus() {
     SetIfChanged(g_status, g_cache_status, s);
 
     int pct = Battery::Percent();
+    int chg = (pct >= 0 && Battery::Charging()) ? 1 : 0;
+    if (chg != g_bat_chg_last) {
+        g_bat_chg_last = chg;
+        if (chg) lv_obj_remove_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+    }
     if (pct != g_bat_last) {
         g_bat_last = pct;
         if (pct < 0) {
