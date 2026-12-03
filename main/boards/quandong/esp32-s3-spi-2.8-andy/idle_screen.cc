@@ -65,6 +65,8 @@ std::atomic<int> g_level{0};
 std::vector<Styled> g_styled;
 lv_obj_t *g_root, *g_panel, *g_month, *g_day, *g_weekday, *g_divider, *g_lunar_cap, *g_lunar, *g_canchi;
 lv_obj_t *g_hh, *g_colon, *g_mm, *g_status;
+lv_obj_t *g_bat_body, *g_bat_fill, *g_bat_nub, *g_bat_pct;
+int g_bat_last = -2;
 lv_obj_t *g_card, *g_icon, *g_temp, *g_hum, *g_desc;
 lv_obj_t *g_tile_hdr[2], *g_tile_val[2], *g_tile_box[2];
 lv_obj_t *g_foot;
@@ -225,9 +227,25 @@ void Build() {
     // right: status line, clock, weather
     g_status = Label(g_root, &qd_t12, R_MUTED);
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_status, 168);
+    lv_obj_set_width(g_status, 104);
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(g_status, 140, 8);
+
+    // battery: percent text + little battery icon, top right (hidden when there is no reading)
+    g_bat_pct = Label(g_root, &qd_t12, R_MUTED, "");
+    lv_obj_set_width(g_bat_pct, 36);
+    lv_obj_set_style_text_align(g_bat_pct, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(g_bat_pct, 250, 8);
+    g_bat_body = Plain(g_root, 290, 9, 22, 12);
+    lv_obj_set_style_radius(g_bat_body, 3, 0);
+    lv_obj_set_style_border_width(g_bat_body, 1, 0);
+    lv_obj_set_style_border_opa(g_bat_body, LV_OPA_COVER, 0);
+    Track(g_bat_body, R_NONE, R_NONE, R_MUTED);
+    g_bat_fill = FixedColor(g_bat_body, 1, 1, 18, 8, 2, 0x2E9E5B);
+    g_bat_nub = Box(g_root, 312, 12, 2, 6, 1, R_MUTED);
+    lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t* row = Plain(g_root, 142, 30, 172, 50);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -412,14 +430,29 @@ void UpdateInfo(const HomeData& d, const struct tm& t, bool time_ok) {
 
 void UpdateStatus() {
     std::string s = Planner::GetInstance().StatusText();
-    int pct = Battery::Percent();
-    if (pct >= 0) {
-        char b[16];
-        snprintf(b, sizeof(b), "Pin %d%%", pct);
-        if (!s.empty()) s += "   ";
-        s += b;
-    }
     SetIfChanged(g_status, g_cache_status, s);
+
+    int pct = Battery::Percent();
+    if (pct != g_bat_last) {
+        g_bat_last = pct;
+        if (pct < 0) {
+            lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            char b[8];
+            snprintf(b, sizeof(b), "%d%%", pct);
+            lv_label_set_text(g_bat_pct, b);
+            int w = (18 * pct + 50) / 100;
+            if (w < 2) w = 2;
+            lv_obj_set_width(g_bat_fill, w);
+            uint32_t col = pct <= 15 ? 0xD64545 : (pct <= 30 ? 0xE08A00 : 0x2E9E5B);
+            lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(col), 0);
+            lv_obj_remove_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 void UpdateEqualizer() {
