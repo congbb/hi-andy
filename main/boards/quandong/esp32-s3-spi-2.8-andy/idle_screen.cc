@@ -440,8 +440,8 @@ void UpdateStatus() {
             lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         } else {
-            char b[8];
-            snprintf(b, sizeof(b), "%d%%", pct);
+            char b[24];
+            snprintf(b, sizeof(b), "%d%%", pct < 0 ? 0 : (pct > 100 ? 100 : pct));
             lv_label_set_text(g_bat_pct, b);
             int w = (18 * pct + 50) / 100;
             if (w < 2) w = 2;
