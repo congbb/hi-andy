@@ -16,6 +16,10 @@
 
 #include <cstdio>
 #include <esp_log.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_touch_ft5x06.h>
+#include <esp_lvgl_port.h>
+#include "settings.h"
 #include <esp_lcd_panel_vendor.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
@@ -70,6 +74,7 @@ private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     Button boot_button_;
     LcdDisplay* display_ = nullptr;
+    esp_lcd_touch_handle_t touch_ = nullptr;
 
     void InitializeI2c() {
         i2c_master_bus_config_t i2c_bus_cfg = {
@@ -110,6 +115,51 @@ private:
         gpio_set_level(AUDIO_PA_ENABLE_PIN, 0);
     }
 
+    // Touch directions: the controller reports the panel in portrait (240 x 320). We always swap x and y
+    // for the landscape screen; the two mirror bits are the 4 modes (bit0 = flip up/down, bit1 = flip
+    // left/right on screen). The right mode depends on how the touch layer is glued on, so it can be
+    // changed on the board: open the server page (press and hold the home screen), put a finger down
+    // and press BOOT until the red dot sits under the finger. The choice is saved.
+    void ApplyTouchMode(int mode) {
+        if (!touch_) return;
+        esp_lcd_touch_set_mirror_x(touch_, (mode & 1) != 0);
+        esp_lcd_touch_set_mirror_y(touch_, (mode & 2) != 0);
+    }
+
+    void InitializeTouch() {
+        esp_lcd_touch_config_t tp_cfg = {};
+        tp_cfg.x_max = 240;   // raw (portrait) ranges; the library mirrors before it swaps
+        tp_cfg.y_max = 320;
+        tp_cfg.rst_gpio_num = TOUCH_RST_PIN;
+        tp_cfg.int_gpio_num = TOUCH_INT_PIN;
+        tp_cfg.levels.reset = 0;
+        tp_cfg.levels.interrupt = 0;
+        tp_cfg.flags.swap_xy = 1;
+        tp_cfg.flags.mirror_x = 0;
+        tp_cfg.flags.mirror_y = 0;
+        esp_lcd_panel_io_handle_t tp_io = nullptr;
+        esp_lcd_panel_io_i2c_config_t tp_io_cfg = ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
+        tp_io_cfg.scl_speed_hz = 400 * 1000;
+        // A touch problem must never stop the board from booting: log it and carry on without touch.
+        if (esp_lcd_new_panel_io_i2c(codec_i2c_bus_, &tp_io_cfg, &tp_io) != ESP_OK ||
+            esp_lcd_touch_new_i2c_ft5x06(tp_io, &tp_cfg, &touch_) != ESP_OK) {
+            ESP_LOGE(TAG, "Touch controller not available, continuing without touch");
+            touch_ = nullptr;
+            return;
+        }
+        const lvgl_port_touch_cfg_t touch_cfg = {
+            .disp = lv_display_get_default(),
+            .handle = touch_,
+        };
+        lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
+        if (indev) lv_indev_set_long_press_time(indev, 1200);   // press and hold 1.2 s opens the server page
+        Settings settings("andy", false);
+        int mode = settings.GetInt("touch_mode", 0) & 3;
+        ApplyTouchMode(mode);
+        IdleScreen::SetTouchModeHandler([this](int m) { ApplyTouchMode(m); }, mode);
+        ESP_LOGI(TAG, "Touch ready, direction mode %d", mode);
+    }
+
     void InitializeButtons() {
         // 与 bread-compact-wifi 一致：启动期间按下 BOOT 进入配网，否则切换对话状态
         boot_button_.OnClick([this]() {
@@ -118,6 +168,8 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            // The server page uses BOOT to change the touch direction while it is open.
+            if (IdleScreen::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
             if (Planner::GetInstance().Ringing()) {
                 Planner::GetInstance().StopRinging();
@@ -299,6 +351,7 @@ public:
         InitializeSpi();
         InitializeAudioPaEnable();
         InitializeIli9341Display();
+        InitializeTouch();
         InitializeButtons();
         InitializeBluetoothTools();
         InitializeBlePhoneAudio();

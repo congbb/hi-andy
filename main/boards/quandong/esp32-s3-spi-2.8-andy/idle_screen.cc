@@ -1,12 +1,14 @@
 #include "idle_screen.h"
 
 #include <esp_log.h>
+#include <esp_system.h>
 #include <lvgl.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <ctime>
 #include <mutex>
 #include <vector>
@@ -18,6 +20,7 @@
 #include "display/display.h"
 #include "home_info.h"
 #include "planner.h"
+#include "settings.h"
 
 #define TAG "IdleScreen"
 
@@ -441,8 +444,197 @@ void SetBrightness(bool dim) {
     }
 }
 
+
+// ---- server page ---------------------------------------------------------------------------------
+const char* const kPrivateOta = "https://go.bonion.cloud/ota/";
+lv_obj_t *g_pk = nullptr, *g_pk_cur = nullptr, *g_pk_hint = nullptr, *g_pk_dot = nullptr;
+lv_obj_t *g_pk_btn[2] = {nullptr, nullptr};
+lv_obj_t* g_pk_close = nullptr;
+std::atomic<bool> g_pk_open{false};
+std::atomic<bool> g_boot_req{false};
+uint32_t g_pk_idle = 0;
+int g_touch_mode = 0;
+std::function<void(int)> g_touch_cb;
+
+// 0 = xiaozhi.me (default), 1 = the owner's server, 2 = some other address
+int CurrentServer() {
+    Settings s("wifi", false);
+    std::string url = s.GetString("ota_url");
+    if (url.empty()) return 0;
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    std::string own = kPrivateOta;
+    while (!own.empty() && own.back() == '/') own.pop_back();
+    return url == own ? 1 : 2;
+}
+
+void PickerRestart(lv_timer_t*) { esp_restart(); }
+
+void PickerPaint() {
+    int cur = CurrentServer();
+    const char* names[3] = {"xiaozhi.me", "go.bonion.cloud", "địa chỉ tùy chỉnh"};
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Đang dùng: %s", names[cur]);
+    lv_label_set_text(g_pk_cur, buf);
+    for (int i = 0; i < 2; i++) {
+        bool on = (cur == i);
+        lv_obj_set_style_bg_color(g_pk_btn[i], lv_color_hex(on ? 0xFFC83D : 0xFFFFFF), 0);
+        lv_obj_set_style_border_color(g_pk_btn[i], lv_color_hex(on ? 0xA66A00 : 0xC9D4CE), 0);
+        lv_obj_t* l = lv_obj_get_child(g_pk_btn[i], 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(on ? 0x3A2600 : 0x12261E), 0);
+    }
+    snprintf(buf, sizeof(buf), "Cảm ứng lệch? Bấm BOOT để đổi hướng (%d/4)", g_touch_mode + 1);
+    lv_label_set_text(g_pk_hint, buf);
+}
+
+void PickerClose() {
+    if (g_pk) lv_obj_add_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
+    g_pk_open = false;
+}
+
+void OnPickServer(lv_event_t* e) {
+    int want = (int)(intptr_t)lv_event_get_user_data(e);
+    if (CurrentServer() == want) return;
+    {
+        Settings s("wifi", true);
+        if (want == 1) s.SetString("ota_url", kPrivateOta); else s.EraseKey("ota_url");
+    }
+    // Hide the buttons so the longer message has room, then restart after a few seconds.
+    for (auto* b : g_pk_btn) lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(g_pk_cur, 16, 70);
+    lv_obj_set_style_text_font(g_pk_cur, &qd_b20, 0);
+    lv_obj_set_style_text_color(g_pk_cur, lv_color_hex(0x12261E), 0);
+    lv_label_set_text(g_pk_cur, want == 1 ? "Truy cập https://go.bonion.cloud để vào trang quản lý máy chủ."
+                                          : "Đã chọn xiaozhi.me. Mạch sẽ khởi động lại...");
+    lv_timer_t* t = lv_timer_create(PickerRestart, want == 1 ? 5000 : 2500, nullptr);
+    lv_timer_set_repeat_count(t, 1);
+}
+
+void OnPickClose(lv_event_t*) { PickerClose(); }
+
+lv_obj_t* PickerButton(int x, int y, int w, int h, const char* text, const lv_font_t* font) {
+    lv_obj_t* b = lv_obj_create(g_pk);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    return b;
+}
+
+void PickerOpen() {
+    if (!g_pk) {
+        g_pk = lv_obj_create(lv_screen_active());
+        lv_obj_remove_style_all(g_pk);
+        lv_obj_set_size(g_pk, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+        lv_obj_set_style_bg_color(g_pk, lv_color_hex(0xF2F5F3), 0);
+        lv_obj_set_style_bg_opa(g_pk, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(g_pk, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(g_pk, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t* title = lv_label_create(g_pk);
+        lv_obj_set_style_text_font(title, &qd_b20, 0);
+        lv_obj_set_style_text_color(title, lv_color_hex(0x12261E), 0);
+        lv_label_set_text(title, "Máy chủ trợ lý");
+        lv_obj_set_pos(title, 16, 10);
+
+        g_pk_cur = lv_label_create(g_pk);
+        lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);
+        lv_obj_set_style_text_color(g_pk_cur, lv_color_hex(0x51675D), 0);
+        lv_obj_set_pos(g_pk_cur, 16, 44);
+        lv_obj_set_width(g_pk_cur, 288);
+
+        g_pk_btn[0] = PickerButton(16, 76, 288, 52, "xiaozhi.me", &qd_b20);
+        g_pk_btn[1] = PickerButton(16, 136, 288, 52, "go.bonion.cloud", &qd_b20);
+        lv_obj_add_event_cb(g_pk_btn[0], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)0);
+        lv_obj_add_event_cb(g_pk_btn[1], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)1);
+
+        lv_obj_t* close = PickerButton(16, 198, 96, 34, "Đóng", &qd_t16);
+        g_pk_close = close;
+        lv_obj_set_style_bg_color(close, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(close, lv_color_hex(0xC9D4CE), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(close, 0), lv_color_hex(0x12261E), 0);
+        lv_obj_add_event_cb(close, OnPickClose, LV_EVENT_CLICKED, nullptr);
+
+        g_pk_hint = lv_label_create(g_pk);
+        lv_obj_set_style_text_font(g_pk_hint, &qd_t12, 0);
+        lv_obj_set_style_text_color(g_pk_hint, lv_color_hex(0x51675D), 0);
+        lv_label_set_long_mode(g_pk_hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(g_pk_hint, 190);
+        lv_obj_set_pos(g_pk_hint, 124, 200);
+
+        // a red dot that follows the finger, so a wrong touch direction is easy to see
+        g_pk_dot = lv_obj_create(g_pk);
+        lv_obj_remove_style_all(g_pk_dot);
+        lv_obj_set_size(g_pk_dot, 14, 14);
+        lv_obj_set_style_radius(g_pk_dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(g_pk_dot, lv_color_hex(0xE0342C), 0);
+        lv_obj_set_style_bg_opa(g_pk_dot, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(g_pk_dot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(g_pk_dot, LV_OBJ_FLAG_HIDDEN);
+    }
+    for (auto* b : g_pk_btn) lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(g_pk_cur, 16, 44);
+    lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);
+    lv_obj_set_style_text_color(g_pk_cur, lv_color_hex(0x51675D), 0);
+    PickerPaint();
+    lv_obj_remove_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_pk);
+    g_pk_idle = 0;
+    g_pk_open = true;
+}
+
+void OnRootLongPress(lv_event_t*) {
+    if (!g_pk_open) PickerOpen();
+}
+
+// every 100 ms while the page is open: red dot, BOOT clicks, close after 10 s without touching
+void PickerTick() {
+    if (!g_pk_open) return;
+    if (g_boot_req.exchange(false)) {
+        g_touch_mode = (g_touch_mode + 1) % 4;
+        Settings s("andy", true);
+        s.SetInt("touch_mode", g_touch_mode);
+        if (g_touch_cb) g_touch_cb(g_touch_mode);
+        PickerPaint();
+        g_pk_idle = 0;
+    }
+    bool pressed = false;
+    lv_point_t p = {0, 0};
+    for (lv_indev_t* in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
+            lv_indev_get_point(in, &p);
+            pressed = true;
+            break;
+        }
+    }
+    if (pressed) {
+        g_pk_idle = 0;
+        lv_obj_set_pos(g_pk_dot, p.x - 7, p.y - 7);
+        lv_obj_remove_flag(g_pk_dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_pk_dot);
+    } else {
+        lv_obj_add_flag(g_pk_dot, LV_OBJ_FLAG_HIDDEN);
+        if (++g_pk_idle > 100) PickerClose();   // 10 s without touching
+    }
+}
+
 void Show(bool night) {
-    if (!g_root) Build();
+    if (!g_root) {
+        Build();
+        lv_obj_add_flag(g_root, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(g_root, OnRootLongPress, LV_EVENT_LONG_PRESSED, nullptr);
+    }
     g_night = night;
     g_night_known = true;
     ApplyTheme();
@@ -457,6 +649,7 @@ void Show(bool night) {
 }
 
 void Hide() {
+    if (g_pk_open) PickerClose();
     if (g_root) lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
     g_visible = false;
     SetBrightness(false);
@@ -499,6 +692,7 @@ void OnTick(lv_timer_t*) {
         Hide();
     }
     if (!g_visible) return;
+    PickerTick();
 
     if (g_night_known && night != g_night) {
         g_night = night;
@@ -600,6 +794,17 @@ void Init(Display* display) {
 }
 
 bool Visible() { return g_visible.load(); }
+
+bool HandleBoot() {
+    if (!g_pk_open.load()) return false;
+    g_boot_req = true;
+    return true;
+}
+
+void SetTouchModeHandler(std::function<void(int)> fn, int initial_mode) {
+    g_touch_cb = std::move(fn);
+    g_touch_mode = initial_mode & 3;
+}
 
 void Toast(const std::string& text, int duration_ms) {
     std::lock_guard<std::mutex> lock(P.m);

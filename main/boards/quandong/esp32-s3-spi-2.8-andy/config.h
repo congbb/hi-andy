@@ -22,6 +22,10 @@
 // GPIO1 拉低用于使能板载音频功放
 #define AUDIO_PA_ENABLE_PIN      GPIO_NUM_1
 
+// FT6336G capacitive touch (I2C address 0x38, shares the codec's I2C bus)
+#define TOUCH_RST_PIN GPIO_NUM_18
+#define TOUCH_INT_PIN GPIO_NUM_17
+
 #define BUILTIN_LED_GPIO        GPIO_NUM_NC
 #define BOOT_BUTTON_GPIO        GPIO_NUM_0
 #define VOLUME_UP_BUTTON_GPIO   GPIO_NUM_NC

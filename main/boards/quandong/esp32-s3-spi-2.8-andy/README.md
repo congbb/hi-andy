@@ -41,3 +41,9 @@ Chưa kiểm thử trên mạch thật.
 - **Nhạc, radio, podcast** (`media_player.cc`): dùng chung relay với Otto, cần được kích hoạt trong trang admin.
 - **Pin**: bật bằng `BATTERY_ADC_GPIO` trong `config.h` nếu mạch có đo pin.
 - Font tiếng Việt đủ dấu `qd_*.c` tạo bằng lv_font_conv từ Inter (OFL).
+
+## Trang chọn máy chủ (cảm ứng)
+
+Chạm và giữ màn hình chờ khoảng 1,2 giây để mở trang "Máy chủ trợ lý": chọn xiaozhi.me hoặc go.bonion.cloud
+(`https://go.bonion.cloud/ota/`, lưu vào NVS `wifi/ota_url`), mạch tự khởi động lại. Nếu chạm lệch vị trí,
+mở trang này, đặt ngón tay xuống và bấm BOOT cho tới khi chấm đỏ nằm dưới ngón tay (4 hướng, được lưu lại).

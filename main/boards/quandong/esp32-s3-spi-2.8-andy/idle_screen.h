@@ -1,6 +1,7 @@
 #ifndef _IDLE_SCREEN_H_
 #define _IDLE_SCREEN_H_
 
+#include <functional>
 #include <string>
 
 class Display;
@@ -19,6 +20,12 @@ void ShowAlert(const std::string& title, const std::string& sub);   // alarm / t
 void HideAlert();
 void SetNowPlaying(const std::string& title, const std::string& kind);   // kind: music, radio, podcast
 void ClearNowPlaying();
+
+// Server page: press and hold the home screen to choose between the xiaozhi.me server and the owner's
+// own server (the OTA address saved in NVS key wifi/ota_url), then the board restarts.
+// BOOT click while the page is open steps through the 4 touch directions (for a first-time setup).
+bool HandleBoot();                                        // true when the page used the BOOT click
+void SetTouchModeHandler(std::function<void(int)> fn, int initial_mode);
 
 }  // namespace IdleScreen
 
