@@ -17,6 +17,7 @@
 #include "battery.h"
 #include "board.h"
 #include "config.h"
+#include "fw_update.h"
 #include "display/display.h"
 #include "home_info.h"
 #include "planner.h"
@@ -499,11 +500,19 @@ const char* const kPrivateOta = "https://go.bonion.cloud/ota/";
 lv_obj_t *g_pk = nullptr, *g_pk_cur = nullptr, *g_pk_hint = nullptr, *g_pk_dot = nullptr;
 lv_obj_t *g_pk_btn[2] = {nullptr, nullptr};
 lv_obj_t* g_pk_close = nullptr;
+lv_obj_t* g_pk_up = nullptr;        // "Kiểm tra cập nhật" button on the server page
+// update page (opened from the server page)
+lv_obj_t *g_up = nullptr, *g_up_msg = nullptr, *g_up_cur = nullptr, *g_up_hint = nullptr;
+lv_obj_t *g_up_barbg = nullptr, *g_up_barfill = nullptr, *g_up_pct = nullptr, *g_up_go = nullptr, *g_up_close = nullptr;
+bool g_up_open = false;
+int g_up_sel = 0;                   // no-touch: 0 = main button, 1 = close
+uint32_t g_up_idle = 0;
+int g_up_key = -1;                  // what is painted now (state, progress, selection), -1 = repaint
 std::atomic<bool> g_pk_open{false};
 std::atomic<bool> g_boot_req{false};
 std::atomic<bool> g_boot_long_req{false};
 bool g_has_touch = true;     // false on boards without a touch panel: the server page is driven by BOOT
-int g_pk_sel = 0;            // no-touch: 0 = xiaozhi.me, 1 = own server, 2 = close
+int g_pk_sel = 0;            // no-touch: 0 = xiaozhi.me, 1 = own server, 2 = update page, 3 = close
 uint32_t g_pk_idle = 0;
 int g_touch_mode = 0;
 std::function<void(int)> g_touch_cb;
@@ -542,13 +551,17 @@ void PickerPaint() {
             lv_obj_set_style_border_width(g_pk_btn[i], g_pk_sel == i ? 5 : 2, 0);
             if (g_pk_sel == i) lv_obj_set_style_border_color(g_pk_btn[i], lv_color_hex(0x12261E), 0);
         }
-        lv_obj_set_style_border_width(g_pk_close, g_pk_sel == 2 ? 4 : 2, 0);
-        lv_obj_set_style_border_color(g_pk_close, lv_color_hex(g_pk_sel == 2 ? 0x12261E : 0xC9D4CE), 0);
+        lv_obj_set_style_border_width(g_pk_up, g_pk_sel == 2 ? 4 : 2, 0);
+        lv_obj_set_style_border_color(g_pk_up, lv_color_hex(g_pk_sel == 2 ? 0x12261E : 0xC9D4CE), 0);
+        lv_obj_set_style_border_width(g_pk_close, g_pk_sel == 3 ? 4 : 2, 0);
+        lv_obj_set_style_border_color(g_pk_close, lv_color_hex(g_pk_sel == 3 ? 0x12261E : 0xC9D4CE), 0);
     }
     lv_label_set_text(g_pk_hint, buf);
 }
 
 void PickerClose() {
+    if (g_up) lv_obj_add_flag(g_up, LV_OBJ_FLAG_HIDDEN);
+    g_up_open = false;
     if (g_pk) lv_obj_add_flag(g_pk, LV_OBJ_FLAG_HIDDEN);
     g_pk_open = false;
 }
@@ -562,6 +575,7 @@ void DoPickServer(int want) {
     // Hide the buttons so the longer message has room, then restart after a few seconds.
     for (auto* b : g_pk_btn) lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_pk_up, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(g_pk_cur, 16, 70);
     lv_obj_set_style_text_font(g_pk_cur, &qd_b20, 0);
@@ -575,6 +589,9 @@ void DoPickServer(int want) {
 void OnPickServer(lv_event_t* e) { DoPickServer((int)(intptr_t)lv_event_get_user_data(e)); }
 
 void OnPickClose(lv_event_t*) { PickerClose(); }
+
+void UpOpen();
+void OnPickUpdate(lv_event_t*) { UpOpen(); }
 
 lv_obj_t* PickerButton(int x, int y, int w, int h, const char* text, const lv_font_t* font) {
     lv_obj_t* b = lv_obj_create(g_pk);
@@ -591,6 +608,202 @@ lv_obj_t* PickerButton(int x, int y, int w, int h, const char* text, const lv_fo
     lv_label_set_text(l, text);
     lv_obj_center(l);
     return b;
+}
+
+// ---- update page -------------------------------------------------------------------------------
+void StyleButton(lv_obj_t* b, bool hot, bool selected) {
+    lv_obj_set_style_bg_color(b, lv_color_hex(hot ? 0xFFC83D : 0xFFFFFF), 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(selected ? 0x12261E : (hot ? 0xA66A00 : 0xC9D4CE)), 0);
+    lv_obj_set_style_border_width(b, selected ? 5 : 2, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(hot ? 0x3A2600 : 0x12261E), 0);
+}
+
+void UpPaint(const FwUpdate::Info& info) {
+    using namespace FwUpdate;
+    bool go_vis = info.state == kLatest || info.state == kAvailable || info.state == kError;
+    bool close_vis = info.state != kDownloading;
+    bool bar_vis = info.state == kDownloading;
+    if (!go_vis) g_up_sel = 1;
+    if (!close_vis) g_up_sel = 0;
+
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Đang dùng bản: %s", info.current.c_str());
+    lv_label_set_text(g_up_cur, buf);
+
+    const char* go_text = "Kiểm tra lại";
+    lv_obj_set_style_text_font(g_up_msg, &qd_t16, 0);
+    switch (info.state) {
+        case kChecking:
+            lv_label_set_text(g_up_msg, "Đang kiểm tra bản mới...");
+            break;
+        case kLatest:
+            lv_label_set_text(g_up_msg, "Bạn đang dùng bản mới nhất.");
+            break;
+        case kAvailable:
+            snprintf(buf, sizeof(buf), "Có bản mới %s", info.latest.c_str());
+            lv_obj_set_style_text_font(g_up_msg, &qd_b20, 0);
+            lv_label_set_text(g_up_msg, buf);
+            go_text = "Cập nhật ngay";
+            break;
+        case kDownloading:
+            lv_obj_set_style_text_font(g_up_msg, &qd_b20, 0);
+            lv_label_set_text(g_up_msg, "Đang cập nhật...");
+            break;
+        case kError:
+            lv_label_set_text(g_up_msg, info.error.c_str());
+            go_text = "Thử lại";
+            break;
+        default:
+            break;
+    }
+    lv_label_set_text(lv_obj_get_child(g_up_go, 0), go_text);
+    lv_obj_center(lv_obj_get_child(g_up_go, 0));
+
+    if (go_vis) lv_obj_remove_flag(g_up_go, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_up_go, LV_OBJ_FLAG_HIDDEN);
+    if (close_vis) lv_obj_remove_flag(g_up_close, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_up_close, LV_OBJ_FLAG_HIDDEN);
+    StyleButton(g_up_go, info.state == kAvailable, !g_has_touch && g_up_sel == 0);
+    StyleButton(g_up_close, false, !g_has_touch && g_up_sel == 1);
+
+    if (bar_vis) {
+        int pct = std::clamp(info.progress, 0, 100);
+        lv_obj_set_width(g_up_barfill, std::max(pct * 288 / 100, pct > 0 ? 16 : 0));
+        snprintf(buf, sizeof(buf), "%d%% - đừng tắt nguồn", pct);
+        lv_label_set_text(g_up_pct, buf);
+        lv_obj_remove_flag(g_up_barbg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(g_up_pct, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_up_hint, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_up_barbg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_up_pct, LV_OBJ_FLAG_HIDDEN);
+        if (!g_has_touch && (go_vis || close_vis)) {
+            lv_label_set_text(g_up_hint, "BOOT: bấm để chuyển nút, giữ 2 giây để chọn");
+            lv_obj_remove_flag(g_up_hint, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_up_hint, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void UpAct() {
+    auto info = FwUpdate::Get();
+    if (info.state == FwUpdate::kAvailable) FwUpdate::StartInstall();
+    else if (info.state == FwUpdate::kLatest || info.state == FwUpdate::kError) FwUpdate::StartCheck();
+    g_up_key = -1;
+}
+
+void OnUpGo(lv_event_t*) { UpAct(); g_up_idle = 0; }
+void OnUpClose(lv_event_t*) { PickerClose(); }
+
+void UpOpen() {
+    if (!g_up) {
+        g_up = lv_obj_create(lv_screen_active());
+        lv_obj_remove_style_all(g_up);
+        lv_obj_set_size(g_up, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+        lv_obj_set_style_bg_color(g_up, lv_color_hex(0xF2F5F3), 0);
+        lv_obj_set_style_bg_opa(g_up, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(g_up, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(g_up, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t* title = lv_label_create(g_up);
+        lv_obj_set_style_text_font(title, &qd_b20, 0);
+        lv_obj_set_style_text_color(title, lv_color_hex(0x12261E), 0);
+        lv_label_set_text(title, "Cập nhật firmware");
+        lv_obj_set_pos(title, 16, 10);
+
+        g_up_cur = lv_label_create(g_up);
+        lv_obj_set_style_text_font(g_up_cur, &qd_t12, 0);
+        lv_obj_set_style_text_color(g_up_cur, lv_color_hex(0x51675D), 0);
+        lv_obj_set_pos(g_up_cur, 16, 44);
+
+        g_up_msg = lv_label_create(g_up);
+        lv_obj_set_style_text_font(g_up_msg, &qd_t16, 0);
+        lv_obj_set_style_text_color(g_up_msg, lv_color_hex(0x12261E), 0);
+        lv_label_set_long_mode(g_up_msg, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(g_up_msg, 288);
+        lv_obj_set_pos(g_up_msg, 16, 70);
+
+        g_up_barbg = lv_obj_create(g_up);
+        lv_obj_remove_style_all(g_up_barbg);
+        lv_obj_set_pos(g_up_barbg, 16, 140);
+        lv_obj_set_size(g_up_barbg, 288, 16);
+        lv_obj_set_style_radius(g_up_barbg, 8, 0);
+        lv_obj_set_style_bg_color(g_up_barbg, lv_color_hex(0xD5E0DA), 0);
+        lv_obj_set_style_bg_opa(g_up_barbg, LV_OPA_COVER, 0);
+        lv_obj_set_style_clip_corner(g_up_barbg, true, 0);
+        lv_obj_remove_flag(g_up_barbg, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(g_up_barbg, LV_OBJ_FLAG_CLICKABLE);
+        g_up_barfill = lv_obj_create(g_up_barbg);
+        lv_obj_remove_style_all(g_up_barfill);
+        lv_obj_set_pos(g_up_barfill, 0, 0);
+        lv_obj_set_size(g_up_barfill, 0, 16);
+        lv_obj_set_style_radius(g_up_barfill, 8, 0);
+        lv_obj_set_style_bg_color(g_up_barfill, lv_color_hex(0x2E9E5B), 0);
+        lv_obj_set_style_bg_opa(g_up_barfill, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(g_up_barfill, LV_OBJ_FLAG_CLICKABLE);
+
+        g_up_pct = lv_label_create(g_up);
+        lv_obj_set_style_text_font(g_up_pct, &qd_t16, 0);
+        lv_obj_set_style_text_color(g_up_pct, lv_color_hex(0x12261E), 0);
+        lv_obj_set_style_text_align(g_up_pct, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(g_up_pct, 288);
+        lv_obj_set_pos(g_up_pct, 16, 164);
+
+        g_up_hint = lv_label_create(g_up);
+        lv_obj_set_style_text_font(g_up_hint, &qd_t12, 0);
+        lv_obj_set_style_text_color(g_up_hint, lv_color_hex(0x51675D), 0);
+        lv_label_set_long_mode(g_up_hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(g_up_hint, 288);
+        lv_obj_set_pos(g_up_hint, 16, 162);
+
+        g_up_go = PickerButton(16, 188, 176, 42, "Kiểm tra lại", &qd_b20);
+        lv_obj_set_parent(g_up_go, g_up);
+        lv_obj_add_event_cb(g_up_go, OnUpGo, LV_EVENT_CLICKED, nullptr);
+        g_up_close = PickerButton(200, 188, 104, 42, "Đóng", &qd_b20);
+        lv_obj_set_parent(g_up_close, g_up);
+        lv_obj_add_event_cb(g_up_close, OnUpClose, LV_EVENT_CLICKED, nullptr);
+    }
+    FwUpdate::StartCheck();
+    g_up_sel = 0;
+    g_up_idle = 0;
+    g_up_key = -1;
+    g_up_open = true;
+    lv_obj_remove_flag(g_up, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_up);
+    UpPaint(FwUpdate::Get());
+}
+
+// every 100 ms while the update page is open
+void UpTick() {
+    using namespace FwUpdate;
+    auto info = Get();
+    bool go_vis = info.state == kLatest || info.state == kAvailable || info.state == kError;
+    bool close_vis = info.state != kDownloading;
+    if (g_boot_req.exchange(false)) {
+        g_up_idle = 0;
+        if (!g_has_touch && go_vis && close_vis) g_up_sel ^= 1;
+    }
+    if (g_boot_long_req.exchange(false)) {
+        g_up_idle = 0;
+        if (!g_has_touch) {
+            if (g_up_sel == 0 && go_vis) UpAct();
+            else if (close_vis) { PickerClose(); return; }
+        }
+    }
+    bool pressed = false;
+    for (lv_indev_t* in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
+            pressed = true;
+            break;
+        }
+    }
+    if (pressed || info.state == kDownloading || info.state == kChecking) g_up_idle = 0;
+    else if (++g_up_idle > 600) { PickerClose(); return; }     // 60 s without touching
+
+    int key = (static_cast<int>(info.state) * 1000 + info.progress) * 4 + g_up_sel;
+    if (key != g_up_key) {
+        g_up_key = key;
+        UpPaint(info);
+    }
 }
 
 void PickerOpen() {
@@ -615,12 +828,18 @@ void PickerOpen() {
         lv_obj_set_pos(g_pk_cur, 16, 44);
         lv_obj_set_width(g_pk_cur, 288);
 
-        g_pk_btn[0] = PickerButton(16, 76, 288, 52, "xiaozhi.me", &qd_b20);
-        g_pk_btn[1] = PickerButton(16, 136, 288, 52, "go.bonion.cloud", &qd_b20);
+        g_pk_btn[0] = PickerButton(16, 70, 288, 46, "xiaozhi.me", &qd_b20);
+        g_pk_btn[1] = PickerButton(16, 122, 288, 46, "go.bonion.cloud", &qd_b20);
         lv_obj_add_event_cb(g_pk_btn[0], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)0);
         lv_obj_add_event_cb(g_pk_btn[1], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)1);
 
-        lv_obj_t* close = PickerButton(16, 198, 96, 34, "Đóng", &qd_t16);
+        g_pk_up = PickerButton(16, 174, 184, 34, "Kiểm tra cập nhật", &qd_t16);
+        lv_obj_set_style_bg_color(g_pk_up, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(g_pk_up, lv_color_hex(0xC9D4CE), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(g_pk_up, 0), lv_color_hex(0x12261E), 0);
+        lv_obj_add_event_cb(g_pk_up, OnPickUpdate, LV_EVENT_CLICKED, nullptr);
+
+        lv_obj_t* close = PickerButton(208, 174, 96, 34, "Đóng", &qd_t16);
         g_pk_close = close;
         lv_obj_set_style_bg_color(close, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_border_color(close, lv_color_hex(0xC9D4CE), 0);
@@ -631,8 +850,8 @@ void PickerOpen() {
         lv_obj_set_style_text_font(g_pk_hint, &qd_t12, 0);
         lv_obj_set_style_text_color(g_pk_hint, lv_color_hex(0x51675D), 0);
         lv_label_set_long_mode(g_pk_hint, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(g_pk_hint, 190);
-        lv_obj_set_pos(g_pk_hint, 124, 200);
+        lv_obj_set_width(g_pk_hint, 290);
+        lv_obj_set_pos(g_pk_hint, 16, 214);
 
         // a red dot that follows the finger, so a wrong touch direction is easy to see
         g_pk_dot = lv_obj_create(g_pk);
@@ -646,6 +865,7 @@ void PickerOpen() {
     }
     for (auto* b : g_pk_btn) lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(g_pk_up, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(g_pk_cur, 16, 44);
     lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);
@@ -664,6 +884,7 @@ void OnRootLongPress(lv_event_t*) {
 
 // every 100 ms while the page is open: red dot, BOOT clicks, close after 10 s without touching
 void PickerTick() {
+    if (g_up_open) { UpTick(); return; }
     if (g_boot_long_req.exchange(false)) {
         if (!g_pk_open) {
             PickerOpen();
@@ -671,7 +892,9 @@ void PickerTick() {
         }
         if (!g_has_touch) {                       // hold BOOT = confirm the highlighted item
             g_pk_idle = 0;
-            if (g_pk_sel == 2 || CurrentServer() == g_pk_sel) PickerClose(); else DoPickServer(g_pk_sel);
+            if (g_pk_sel == 2) UpOpen();
+            else if (g_pk_sel == 3 || CurrentServer() == g_pk_sel) PickerClose();
+            else DoPickServer(g_pk_sel);
             return;
         }
     }
@@ -683,7 +906,7 @@ void PickerTick() {
             s.SetInt("touch_mode", g_touch_mode);
             if (g_touch_cb) g_touch_cb(g_touch_mode);
         } else {
-            g_pk_sel = (g_pk_sel + 1) % 3;
+            g_pk_sel = (g_pk_sel + 1) % 4;
         }
         PickerPaint();
         g_pk_idle = 0;
@@ -763,7 +986,7 @@ void OnTick(lv_timer_t*) {
     struct tm t;
     bool time_ok = ReadClock(&t);
     bool night = time_ok && (t.tm_hour >= 18 || t.tm_hour < 6);
-    bool want = alert_on || state == kDeviceStateIdle;
+    bool want = alert_on || state == kDeviceStateIdle || g_up_open;
 
     if (want && !g_visible) {
         Show(night);

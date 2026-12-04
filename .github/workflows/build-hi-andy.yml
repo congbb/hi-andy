@@ -8,24 +8,31 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: quandong/esp32-s3-spi-2.8-andy
+            out: hi-andy-quandong-2.8-FULL.bin
+            artifact: hi-andy-firmware
+    container:
+      image: espressif/idf:release-v6.1
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/lib/jvm
-          sudo docker image prune --all --force || true
-          df -h /
       - name: Build
+        shell: bash
         run: |
-          docker run --rm -v "$PWD":/project -w /project -e HOME=/tmp --user "$(id -u):$(id -g)" \
-            espressif/idf:release-v6.1 bash -c '. $IDF_PATH/export.sh && git config --global --add safe.directory /project && python scripts/build.py quandong/esp32-s3-spi-2.8-andy --language vi-VN --wake-word wn9_hiandy_tts2'
+          . $IDF_PATH/export.sh
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python scripts/build.py ${{ matrix.board }} --language vi-VN --wake-word wn9_hiandy_tts2
       - name: Collect binaries
         run: |
           mkdir out
-          cp build/merged-binary.bin out/hi-andy-quandong-2.8-FULL.bin
+          cp build/merged-binary.bin out/${{ matrix.out }}
+          cp build/xiaozhi.bin out/hi-andy-quandong-2.8-APP.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: hi-andy-firmware
-          path: out/hi-andy-quandong-2.8-FULL.bin
+          name: ${{ matrix.artifact }}
+          path: out/

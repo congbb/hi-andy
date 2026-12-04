@@ -54,3 +54,14 @@ Cùng một firmware chạy được cho cả ES3C28P (có cảm ứng) và ES3N
 FT6336G (địa chỉ I2C 0x38); không thấy thì bỏ qua cảm ứng. Trên mạch không cảm ứng, chọn máy chủ bằng nút BOOT:
 giữ BOOT 2 giây ở màn hình chờ để mở trang "Máy chủ trợ lý", bấm BOOT để chuyển mục (xiaozhi.me / go.bonion.cloud / Đóng),
 giữ BOOT 2 giây để chọn. Trang tự đóng sau 10 giây không thao tác.
+
+## Cập nhật firmware ngay trên mạch
+
+Giữ ngón tay trên màn hình chờ (hoặc giữ nút BOOT 2 giây trên mạch không cảm ứng) để mở trang "Máy chủ trợ lý",
+chọn **Kiểm tra cập nhật**. Mạch hỏi `https://firmware.bonion.cloud/ota/quandong.json`:
+- Không có bản mới: hiện "Bạn đang dùng bản mới nhất".
+- Có bản mới: hiện "Có bản mới 2.6.0.x" và nút **Cập nhật ngay**; bấm thì tải, hiện thanh tiến trình, cài và tự khởi động lại.
+
+Không có kiểm tra tự động. Mạch không cảm ứng: BOOT bấm để chuyển nút, giữ 2 giây để chọn.
+Số phiên bản nằm trong `fw_version.h` (script `deploy-firmware.sh` tự ghi). File cho OTA là `hi-andy-quandong-2.8-APP.bin`
+(`build/xiaozhi.bin`), khác với bản FULL dùng để nạp lần đầu qua trang nạp.
