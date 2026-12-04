@@ -1,6 +1,7 @@
 #include "idle_screen.h"
 
 #include <esp_log.h>
+#include <esp_mac.h>
 #include <esp_system.h>
 #include <lvgl.h>
 
@@ -821,6 +822,17 @@ void PickerOpen() {
         lv_obj_set_style_text_color(title, lv_color_hex(0x12261E), 0);
         lv_label_set_text(title, "Máy chủ trợ lý");
         lv_obj_set_pos(title, 16, 10);
+
+        // the board's ID (Wi-Fi MAC): the owner activates music for this ID
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        char macbuf[32];
+        snprintf(macbuf, sizeof(macbuf), "MAC %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        lv_obj_t* mac_label = lv_label_create(g_pk);
+        lv_obj_set_style_text_font(mac_label, &qd_t12, 0);
+        lv_obj_set_style_text_color(mac_label, lv_color_hex(0x51675D), 0);
+        lv_label_set_text(mac_label, macbuf);
+        lv_obj_align(mac_label, LV_ALIGN_TOP_RIGHT, -12, 16);
 
         g_pk_cur = lv_label_create(g_pk);
         lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);

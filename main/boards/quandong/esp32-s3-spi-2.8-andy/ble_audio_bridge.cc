@@ -1,9 +1,11 @@
 #include "ble_audio_bridge.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include <esp_log.h>
+#include <esp_mac.h>
 
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
@@ -20,6 +22,11 @@ static const ble_uuid128_t kServiceUuid = BLE_UUID128_INIT(
 static const ble_uuid128_t kAudioUuid = BLE_UUID128_INIT(
     0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x12, 0x00, 0xd7, 0xa1);
 
+// ...0013 (device ID, read): the chip's Wi-Fi MAC as text, e.g. "7c:0c:5f:52:14:70". It is the same ID the board sends
+// to the media relay, so the phone page can show it for activation and ask the relay whether it is already unlocked.
+static const ble_uuid128_t kMacUuid = BLE_UUID128_INIT(
+    0x01, 0x00, 0x0e, 0x1a, 0x0d, 0x5a, 0x3e, 0x9f, 0x1e, 0x4c, 0x0a, 0x6b, 0x13, 0x00, 0xd7, 0xa1);
+
 static constexpr size_t kMaxQueuedFrames = 400;  // ~24 s of 60 ms frames
 static constexpr size_t kHeaderSize = 6;
 
@@ -28,19 +35,30 @@ BleAudioBridge& BleAudioBridge::GetInstance() {
     return instance;
 }
 
-int BleAudioBridge::AccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt*, void*) {
-    return 0;  // notify-only characteristic
+int BleAudioBridge::AccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void*) {
+    if (ctxt && ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR && ble_uuid_cmp(ctxt->chr->uuid, &kMacUuid.u) == 0) {
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        char buf[18];
+        snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        return os_mbuf_append(ctxt->om, buf, strlen(buf)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    return 0;  // the audio characteristic is notify-only
 }
 
 void BleAudioBridge::RegisterServices() {
-    static struct ble_gatt_chr_def characteristics[2];
+    static struct ble_gatt_chr_def characteristics[3];
     static struct ble_gatt_svc_def services[2];
     characteristics[0] = {};
     characteristics[0].uuid = &kAudioUuid.u;
     characteristics[0].access_cb = AccessCb;
     characteristics[0].flags = BLE_GATT_CHR_F_NOTIFY;
     characteristics[0].val_handle = &audio_val_handle_;
-    characteristics[1] = {};  // terminator
+    characteristics[1] = {};
+    characteristics[1].uuid = &kMacUuid.u;
+    characteristics[1].access_cb = AccessCb;
+    characteristics[1].flags = BLE_GATT_CHR_F_READ;
+    characteristics[2] = {};  // terminator
     services[0] = {};
     services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
     services[0].uuid = &kServiceUuid.u;
