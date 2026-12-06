@@ -26,7 +26,7 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python scripts/build.py ${{ matrix.board }} --language vi-VN --wake-word wn9_hiandy_tts2
+          python scripts/build.py ${{ matrix.board }} --language vi-VN --wake-word wn9_hiandy_tts2,wn9_hilili_tts,wn9_hijason_tts2,wn9_sophia_tts,wn9_hijoy_tts,wn9_heyivy_tts2,wn9_hijolly_tts2,wn9_heywanda_tts
       - name: Collect binaries
         run: |
           mkdir out

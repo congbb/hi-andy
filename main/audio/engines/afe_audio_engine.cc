@@ -11,6 +11,8 @@
 #include <esp_vadn_models.h>
 
 #include "audio_service.h"
+#include "settings.h"
+#include "wake_word_choices.h"
 #include "wake_words/custom_wake_word.h"
 
 #define TAG "AfeAudioEngine"
@@ -151,11 +153,38 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
                 wakenet_models.push_back(name);
             }
         }
-        if (!wakenet_models.empty()) {
-            afe_config->wakenet_model_name = wakenet_models[0];
-        }
+        // When the build packs several WakeNet models, run only the one the user
+        // picked on the Wi-Fi config page (NVS wifi/wake_word); fall back to the
+        // default word, then to the legacy "first two models" behaviour.
+        char* selected_model = nullptr;
         if (wakenet_models.size() > 1) {
-            afe_config->wakenet_model_name_2 = wakenet_models[1];
+            Settings wake_settings(kWakeWordNvsNamespace, false);
+            const std::string wanted = wake_settings.GetString(kWakeWordNvsKey);
+            for (const std::string& candidate : {wanted, std::string(kDefaultWakeWordModel)}) {
+                if (candidate.empty()) {
+                    continue;
+                }
+                for (auto name : wakenet_models) {
+                    if (candidate == name) {
+                        selected_model = name;
+                        break;
+                    }
+                }
+                if (selected_model != nullptr) {
+                    break;
+                }
+            }
+        }
+        if (selected_model != nullptr) {
+            afe_config->wakenet_model_name = selected_model;
+            ESP_LOGI(TAG, "Selected wake-word model: %s", selected_model);
+        } else {
+            if (!wakenet_models.empty()) {
+                afe_config->wakenet_model_name = wakenet_models[0];
+            }
+            if (wakenet_models.size() > 1) {
+                afe_config->wakenet_model_name_2 = wakenet_models[1];
+            }
         }
         // Only the two models selected above are active in the AFE.
         wake_words_.clear();

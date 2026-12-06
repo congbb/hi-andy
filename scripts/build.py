@@ -329,7 +329,41 @@ def _wake_word_sdkconfig_options(
     wake_word: str,
     target: str,
 ) -> tuple[str, list[str], list[str]]:
-    """Map a wake-word model to implementation and model Kconfig options."""
+    """Map a wake-word model (or a comma-separated list) to Kconfig options.
+
+    With a list, every model is packed into srmodels.bin; the first one is the
+    default and the firmware lets the user pick among them at runtime.
+    """
+    names = [part.strip() for part in wake_word.split(",") if part.strip()]
+    if not names:
+        names = [wake_word]
+    if len(names) == 1:
+        return _single_wake_word_sdkconfig_options(names[0], target)
+
+    selected: list[str] = []
+    options: list[str] = []
+    symbols: list[str] = []
+    for name in names:
+        normalized, opts, syms = _single_wake_word_sdkconfig_options(name, target)
+        if normalized == "disabled":
+            raise ValueError("'disabled' cannot be combined with other wake words")
+        if normalized in selected:
+            continue
+        selected.append(normalized)
+        for option in opts:
+            if option not in options:
+                options.append(option)
+        for symbol in syms:
+            if symbol not in symbols:
+                symbols.append(symbol)
+    return ",".join(selected), options, symbols
+
+
+def _single_wake_word_sdkconfig_options(
+    wake_word: str,
+    target: str,
+) -> tuple[str, list[str], list[str]]:
+    """Map one wake-word model to implementation and model Kconfig options."""
     normalized = wake_word.strip().casefold().replace("-", "_")
     if normalized == "nihaoxiaozhi":
         normalized = (

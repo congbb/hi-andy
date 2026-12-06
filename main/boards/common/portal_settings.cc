@@ -1,5 +1,6 @@
 #include "portal_settings.h"
 
+#include "audio/wake_word_choices.h"
 #include "mcp_tools.h"
 #include "ota.h"
 #include "settings.h"
@@ -485,11 +486,68 @@ SaveResult SaveSleep(const Values& submitted) {
     }
     return StorageError(result);
 }
+constexpr Translation kWakeWordTranslations[] = {
+    {"vi-VN", "title", "Từ đánh thức"},
+    {"vi-VN", "help", "Chọn câu gọi thiết bị. Áp dụng sau khi khởi động lại thiết bị."},
+    {"vi-VN", "model.label", "Từ đánh thức"},
+    {"vi-VN", "model.invalid", "Từ đánh thức không hợp lệ."},
+    {"zh-CN", "title", "唤醒词"},
+    {"zh-CN", "help", "选择唤醒词，重启设备后生效。"},
+    {"zh-CN", "model.label", "唤醒词"},
+    {"zh-CN", "model.invalid", "唤醒词无效。"},
+};
+
+Values LoadWakeWord() {
+    Settings settings(kWakeWordNvsNamespace, false);
+    std::string model = settings.GetString(kWakeWordNvsKey);
+    bool known = false;
+    for (const auto& choice : GetWakeWordChoices()) {
+        if (model == choice.model) {
+            known = true;
+            break;
+        }
+    }
+    if (!known) {
+        model = kDefaultWakeWordModel;
+    }
+    return Values{{"model", std::move(model)}};
+}
+
+SaveResult SaveWakeWord(const Values& values) {
+    const auto entry = values.find("model");
+    if (entry == values.end()) {
+        return {};
+    }
+    const auto* model = std::get_if<std::string>(&entry->second);
+    if (model == nullptr) {
+        return {"model", "Invalid wake word.", "model.invalid"};
+    }
+    bool known = false;
+    for (const auto& choice : GetWakeWordChoices()) {
+        if (*model == choice.model) {
+            known = true;
+            break;
+        }
+    }
+    if (!known) {
+        return {"model", "Invalid wake word.", "model.invalid"};
+    }
+    nvs_handle_t nvs;
+    auto result = nvs_open(kWakeWordNvsNamespace, NVS_READWRITE, &nvs);
+    if (result == ESP_OK) {
+        result = nvs_set_str(nvs, kWakeWordNvsKey, model->c_str());
+        if (result == ESP_OK) {
+            result = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    return StorageError(result);
+}
 }  // namespace
 
 std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
     using namespace wifi_config;
-    return {
+    std::vector<Group> groups = {
         {.id = "ota",
          .title = "OTA",
          .fields = {{.id = "ota_url", .label = "Custom OTA URL",
@@ -533,4 +591,22 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
              },
          .save = SaveTavilyKey},
     };
+    // Offer a wake-word picker only when the build packs more than one model.
+    const auto choices = GetWakeWordChoices();
+    if (choices.size() > 1) {
+        Field field{.id = "model", .type = FieldType::Text, .widget = Widget::Select,
+                    .label = "Wake word", .required = true};
+        for (const auto& choice : choices) {
+            field.options.push_back({choice.model, std::string(choice.model), choice.label});
+        }
+        groups.insert(groups.begin(),
+                      Group{.id = "wakeword",
+                            .title = "Wake word",
+                            .help = "Choose the phrase that wakes the device. Applies after a restart.",
+                            .fields = {std::move(field)},
+                            .translations = kWakeWordTranslations,
+                            .load = LoadWakeWord,
+                            .save = SaveWakeWord});
+    }
+    return groups;
 }
