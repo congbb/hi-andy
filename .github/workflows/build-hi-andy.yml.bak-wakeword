@@ -1,0 +1,38 @@
+name: Build Hi Andy firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: quandong/esp32-s3-spi-2.8-andy
+            out: hi-andy-quandong-2.8-FULL.bin
+            artifact: hi-andy-firmware
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python scripts/build.py ${{ matrix.board }} --language vi-VN --wake-word wn9_hiandy_tts2
+      - name: Collect binaries
+        run: |
+          mkdir out
+          cp build/merged-binary.bin out/${{ matrix.out }}
+          cp build/xiaozhi.bin out/hi-andy-quandong-2.8-APP.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/

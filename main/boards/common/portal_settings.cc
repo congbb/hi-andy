@@ -591,6 +591,7 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
              },
          .save = SaveTavilyKey},
     };
+
     // Offer a wake-word picker only when the build packs more than one model.
     const auto choices = GetWakeWordChoices();
     if (choices.size() > 1) {
