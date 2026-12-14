@@ -13,6 +13,8 @@
 #include "idle_screen.h"
 #include "media_player.h"
 #include "planner.h"
+#include "face_view.h"
+#include "display/lvgl_display/lvgl_theme.h"
 
 #include <cstdio>
 #include <esp_log.h>
@@ -66,6 +68,43 @@ public:
     void ShowNotification(const std::string& notification, int duration_ms = 3000) override {
         SpiLcdDisplay::ShowNotification(notification, duration_ms);
         IdleScreen::Toast(notification, duration_ms);
+    }
+
+    // Animated robot face (face_view.cc) in place of the stock emoji. The face has a black
+    // background, so the screen always uses the dark theme (white status text).
+    void SetupUI() override {
+        SpiLcdDisplay::SetupUI();
+        auto dark = LvglThemeManager::GetInstance().GetTheme("dark");
+        if (dark) SpiLcdDisplay::SetTheme(dark);
+        DisplayLockGuard lock(this);
+        FaceView::Create(lv_screen_active());
+        FaceView::SetEmotion("neutral");
+        if (emoji_box_) lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+    }
+    void SetTheme(Theme* theme) override {
+        auto dark = LvglThemeManager::GetInstance().GetTheme("dark");
+        SpiLcdDisplay::SetTheme(dark ? dark : theme);
+    }
+    bool SetEmotion(const char* emotion) override {
+        if (emotion != nullptr && FaceView::Knows(emotion)) {
+            DisplayLockGuard lock(this);
+            FaceView::SetEmotion(emotion);
+            FaceView::SetVisible(true);
+            if (emoji_box_) lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+            return true;
+        }
+        // Not a face (status icons such as errors or downloads): show the stock icon instead.
+        {
+            DisplayLockGuard lock(this);
+            FaceView::SetVisible(false);
+            if (emoji_box_) lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (SpiLcdDisplay::SetEmotion(emotion)) return true;
+        DisplayLockGuard lock(this);
+        FaceView::SetEmotion("neutral");
+        FaceView::SetVisible(true);
+        if (emoji_box_) lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+        return false;
     }
 };
 
