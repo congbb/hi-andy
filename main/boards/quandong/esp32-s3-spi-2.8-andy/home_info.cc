@@ -11,6 +11,7 @@
 #include <freertos/task.h>
 
 #include "board.h"
+#include "fw_version.h"
 #include "http.h"
 #include "media_player.h"
 #include "settings.h"
@@ -119,6 +120,8 @@ bool HomeInfo::FetchOnce() {
     if (!city.empty()) url += "?city=" + UrlEncodeText(city);
     http->SetTimeout(12000);
     http->SetHeader("Accept-Encoding", "identity");
+    // lets the server show the "new firmware" line only to boards that are not up to date
+    http->SetHeader("X-Fw-Version", HIANDY_FW_VERSION);
     if (!http->Open("GET", url)) {
         ESP_LOGW(TAG, "Cannot reach %s", url.c_str());
         return false;
