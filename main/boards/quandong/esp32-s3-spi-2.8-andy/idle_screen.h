@@ -29,6 +29,12 @@ bool HandleBootLong();                                    // BOOT held: opens th
 void SetHasTouch(bool has_touch);                         // false on the ES3N28P (no touch panel)
 void SetTouchModeHandler(std::function<void(int)> fn, int initial_mode);
 
+// Sleep mode (web config > advanced: "Screen dim after" / "Power off after"). The board has no power
+// switch, so "power off" turns the screen off; the mic stays on so the wake word still works.
+void SetPowerSave(int level);                             // 0 normal, 1 dimmed, 2 screen off
+int PowerSave();
+void SetWakeHandler(std::function<void()> fn);            // called when an alarm starts ringing
+
 }  // namespace IdleScreen
 
 #endif  // _IDLE_SCREEN_H_

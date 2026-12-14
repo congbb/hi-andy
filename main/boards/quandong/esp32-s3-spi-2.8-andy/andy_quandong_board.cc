@@ -14,6 +14,7 @@
 #include "media_player.h"
 #include "planner.h"
 #include "face_view.h"
+#include "power_save_timer.h"
 #include "lvgl_theme.h"
 #include <ctime>
 
@@ -164,6 +165,38 @@ private:
     Button boot_button_;
     LcdDisplay* display_ = nullptr;
     esp_lcd_touch_handle_t touch_ = nullptr;
+    PowerSaveTimer* power_save_timer_ = nullptr;
+
+    // Sleep mode from the web config (advanced options): wifi/sleep_mode, sleep_dim_min, sleep_off_min.
+    // Blank fields keep the board default, which is "never" here, so nothing changes until the owner sets
+    // a time. cpu_max_freq -1: no light sleep and the wake word keeps listening while the screen is dark.
+    // Any activity (wake word, conversation, BOOT, touch, alarm) brings the screen back.
+    void InitializePowerSaveTimer() {
+        power_save_timer_ = new PowerSaveTimer(-1, -1, -1);
+        power_save_timer_->OnEnterSleepMode([]() { IdleScreen::SetPowerSave(1); });
+        power_save_timer_->OnExitSleepMode([]() { IdleScreen::SetPowerSave(0); });
+        power_save_timer_->OnShutdownRequest([]() { IdleScreen::SetPowerSave(2); });
+        IdleScreen::SetWakeHandler([this]() { WakeScreen(); });
+        power_save_timer_->SetEnabled(true);
+    }
+
+    // Returns true when the screen was dark (dimmed or off), so the caller can swallow that input.
+    bool WakeScreen() {
+        const bool dark = IdleScreen::PowerSave() != 0;
+        if (power_save_timer_) power_save_timer_->WakeUp();
+        IdleScreen::SetPowerSave(0);
+        return dark;
+    }
+
+    static void OnTouchPressed(lv_event_t* e) {
+        auto* self = static_cast<AndyQuandongBoard*>(lv_event_get_user_data(e));
+        if (self->WakeScreen()) {
+            // The first touch on a dark screen only wakes it: do not press whatever is under the finger.
+            lv_indev_t* indev = static_cast<lv_indev_t*>(lv_event_get_target(e));   // indev events: target = the indev
+            lv_indev_reset(indev, nullptr);
+            lv_indev_wait_release(indev);
+        }
+    }
 
     void InitializeI2c() {
         i2c_master_bus_config_t i2c_bus_cfg = {
@@ -264,7 +297,10 @@ private:
             .handle = touch_,
         };
         lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
-        if (indev) lv_indev_set_long_press_time(indev, 1200);   // press and hold 1.2 s opens the server page
+        if (indev) {
+            lv_indev_set_long_press_time(indev, 1200);   // press and hold 1.2 s opens the server page
+            lv_indev_add_event_cb(indev, OnTouchPressed, LV_EVENT_PRESSED, this);
+        }
         Settings settings("andy", false);
         int mode = settings.GetInt("touch_mode", 0) & 3;
         ApplyTouchMode(mode);
@@ -274,7 +310,10 @@ private:
 
     void InitializeButtons() {
         // Hold BOOT for 2 s on the home screen: opens the server page (needed on the no-touch board).
-        boot_button_.OnLongPress([]() { IdleScreen::HandleBootLong(); });
+        boot_button_.OnLongPress([this]() {
+            if (WakeScreen()) return;
+            IdleScreen::HandleBootLong();
+        });
         // 与 bread-compact-wifi 一致：启动期间按下 BOOT 进入配网，否则切换对话状态
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -282,6 +321,8 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            // A dark screen (sleep mode): the first click only wakes it.
+            if (WakeScreen()) return;
             // The server page uses BOOT to change the touch direction while it is open.
             if (IdleScreen::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
@@ -487,6 +528,13 @@ public:
         IdleScreen::Init(display_);
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);
+        InitializePowerSaveTimer();
+    }
+
+    // The app raises the level for the wake word, a conversation, OTA...: that counts as activity.
+    virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level != PowerSaveLevel::LOW_POWER) WakeScreen();
+        WifiBoard::SetPowerSaveLevel(level);
     }
 
     virtual AudioCodec* GetAudioCodec() override {

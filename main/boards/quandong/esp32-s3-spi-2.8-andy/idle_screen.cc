@@ -485,14 +485,29 @@ void UpdateEqualizer() {
     }
 }
 
-void SetBrightness(bool dim) {
+// Backlight = the darkest of: night home screen (40 %), sleep-mode dim (8 %), sleep-mode screen off (0).
+std::atomic<bool> g_night_dim{false};
+std::atomic<int> g_power_save{0};          // 0 normal, 1 dimmed, 2 screen off (sleep mode in the web config)
+std::function<void()> g_wake;              // board: wakes the sleep timer (set once at boot)
+
+void ApplyBacklight() {
     auto* backlight = Board::GetInstance().GetBacklight();
     if (!backlight) return;
-    if (dim) {
+    const int ps = g_power_save.load();
+    if (ps >= 2) {
+        backlight->SetBrightness(0);
+    } else if (ps == 1) {
+        backlight->SetBrightness(8);
+    } else if (g_night_dim.load()) {
         backlight->SetBrightness(40);
     } else {
         backlight->RestoreBrightness();
     }
+}
+
+void SetBrightness(bool dim) {
+    g_night_dim = dim;
+    ApplyBacklight();
 }
 
 
@@ -1136,6 +1151,7 @@ void Toast(const std::string& text, int duration_ms) {
 }
 
 void ShowAlert(const std::string& title, const std::string& sub) {
+    if (g_wake) g_wake();               // a ringing alarm lights the screen up again
     std::lock_guard<std::mutex> lock(P.m);
     P.alert_on = true;
     P.alert_new = true;
@@ -1160,5 +1176,13 @@ void ClearNowPlaying() {
     std::lock_guard<std::mutex> lock(P.m);
     P.np_on = false;
 }
+
+void SetPowerSave(int level) {
+    if (g_power_save.exchange(level) != level) ApplyBacklight();
+}
+
+int PowerSave() { return g_power_save.load(); }
+
+void SetWakeHandler(std::function<void()> fn) { g_wake = std::move(fn); }
 
 }  // namespace IdleScreen
