@@ -14,6 +14,8 @@
 #include "media_player.h"
 #include "planner.h"
 #include "face_view.h"
+#include "lvgl_theme.h"
+#include <ctime>
 
 #include <cstdio>
 #include <esp_log.h>
@@ -70,20 +72,69 @@ public:
     }
 
     // Animated robot face (face_view.cc) in place of the stock emoji. Its background follows the
-    // light / dark theme the user chose.
+    // light / dark theme.
+    //
+    // Theme mode (settings "display" / "theme_mode"): "auto" (default) switches by the clock like the
+    // idle screen, light from 6:00 to 18:00 and dark at night; a theme the user picks by voice
+    // (self.screen.set_theme) is kept ("manual") until self.screen.auto_theme turns auto back on.
     void SetupUI() override {
         SpiLcdDisplay::SetupUI();
+        {
+            Settings settings("display", false);
+            auto_theme_ = settings.GetString("theme_mode", "auto") != "manual";
+        }
         DisplayLockGuard lock(this);
         FaceView::Create(lv_screen_active());
         FaceView::SetDark(current_theme_ != nullptr && current_theme_->name() == "dark");
         FaceView::SetEmotion("neutral");
         if (emoji_box_) lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+        ApplyAutoTheme();
+        lv_timer_create([](lv_timer_t* t) { static_cast<AndyDisplay*>(lv_timer_get_user_data(t))->ApplyAutoTheme(); },
+                        30000, this);
     }
     void SetTheme(Theme* theme) override {
         SpiLcdDisplay::SetTheme(theme);
-        DisplayLockGuard lock(this);
-        FaceView::SetDark(theme != nullptr && theme->name() == "dark");
+        {
+            DisplayLockGuard lock(this);
+            FaceView::SetDark(theme != nullptr && theme->name() == "dark");
+        }
+        if (!applying_auto_ && auto_theme_) {   // the user chose a theme: stop switching by the clock
+            auto_theme_ = false;
+            Settings settings("display", true);
+            settings.SetString("theme_mode", "manual");
+        }
     }
+    void SetAutoTheme() {
+        auto_theme_ = true;
+        {
+            Settings settings("display", true);
+            settings.SetString("theme_mode", "auto");
+        }
+        DisplayLockGuard lock(this);
+        ApplyAutoTheme();
+    }
+    bool AutoTheme() const { return auto_theme_; }
+
+private:
+    bool auto_theme_ = true;
+    bool applying_auto_ = false;
+
+    void ApplyAutoTheme() {
+        if (!auto_theme_) return;
+        time_t now = time(nullptr);
+        struct tm t;
+        localtime_r(&now, &t);
+        if (t.tm_year < 124) return;   // clock not set yet
+        const char* want = (t.tm_hour >= 18 || t.tm_hour < 6) ? "dark" : "light";
+        if (current_theme_ != nullptr && current_theme_->name() == want) return;
+        auto theme = LvglThemeManager::GetInstance().GetTheme(want);
+        if (theme == nullptr) return;
+        applying_auto_ = true;
+        SetTheme(theme);
+        applying_auto_ = false;
+    }
+
+public:
     bool SetEmotion(const char* emotion) override {
         if (emotion != nullptr && FaceView::Knows(emotion)) {
             DisplayLockGuard lock(this);
@@ -343,6 +394,16 @@ private:
     // Where the weather comes from. By default the relay works out the city from this board's IP address.
     void InitializeHomeTools() {
         auto& mcp = McpServer::GetInstance();
+        mcp.AddTool(
+            "self.screen.auto_theme",
+            "Make the screen switch light / dark by itself again: light by day (6:00-18:00), dark at "
+            "night. Use when the user asks for automatic theme, 'tu doi sang toi theo ngay dem'. "
+            "(self.screen.set_theme picks one fixed theme and turns this off.)",
+            PropertyList(),
+            [this](const PropertyList&) -> ToolResult {
+                static_cast<AndyDisplay*>(display_)->SetAutoTheme();
+                return std::string("Screen theme now follows day and night");
+            });
         mcp.AddTool(
             "self.weather.set_city",
             "Choose the city used for the weather, air quality and rain on the home screen, e.g. "
