@@ -22,6 +22,8 @@
 
 namespace {
 constexpr int kHttpTimeoutMs = 10000;
+// A playlist needs a search and the first song before the relay answers: allow longer.
+constexpr int kPlaylistTimeoutMs = 30000;
 constexpr size_t kReadBufferSize = 2048;
 constexpr uint32_t kWorkerStackSize = 10240;
 constexpr UBaseType_t kWorkerPriority = 2;
@@ -189,7 +191,8 @@ void MediaPlayer::Worker() {
         active_ = false;
         return;
     }
-    http->SetTimeout(kHttpTimeoutMs);
+    http->SetTimeout(url_.find("/music/playlist") != std::string::npos ? kPlaylistTimeoutMs
+                                                                        : kHttpTimeoutMs);
     http->SetHeader("Accept", "audio/ogg");
     http->SetHeader("Accept-Encoding", "identity");
     http->SetHeader("X-Device-Id", DeviceId());
@@ -281,6 +284,7 @@ void MediaPlayer::RegisterMcpTools() {
         "Play a song through the device speaker (and the paired phone). Use when the user asks to "
         "play, open or listen to a song / music, e.g. 'mo bai Nang Am Xa Dan'. "
         "Pass the song title in song_name and the singer (if said) in artist_name. "
+        "For several songs of a singer or a genre use self.music.play_playlist instead. "
         "Playback starts after your spoken reply; say only a short confirmation.",
         PropertyList({Property("song_name", kPropertyTypeString),
                       Property("artist_name", kPropertyTypeString, std::string(""))}),
@@ -293,6 +297,38 @@ void MediaPlayer::RegisterMcpTools() {
                 return std::unexpected(std::string("Player is busy, try again in a moment"));
             }
             return std::string("Starting song: ") + song;
+        });
+
+    mcp.AddTool(
+        "self.music.play_playlist",
+        "Play MANY songs in a row (a playlist) through the device speaker. Use instead of "
+        "self.music.play_song when the user wants several songs of a singer, a genre, a mood or a "
+        "theme, e.g. 'mo cac bai hat cua Son Tung', 'mo nhac hoa tau', 'nghe nhac thieu nhi', "
+        "'mo playlist nhac chill', 'nhac bolero'. query is the singer, genre or theme in Vietnamese "
+        "with accents, e.g. 'Son Tung M-TP', 'nhac hoa tau', 'nhac thieu nhi'. "
+        "Playback starts after your spoken reply; say only a short confirmation.",
+        PropertyList({Property("query", kPropertyTypeString)}),
+        [](const PropertyList& properties) -> ToolResult {
+            auto query = properties["query"].value<std::string>();
+            std::string url = RelayBase() + "/music/playlist?q=" + UrlEncode(query);
+            if (!GetInstance().Play(url, "music", "Danh sách: " + query)) {
+                return std::unexpected(std::string("Player is busy, try again in a moment"));
+            }
+            return std::string("Starting playlist: ") + query;
+        });
+
+    mcp.AddTool(
+        "self.music.next",
+        "Skip to the next song of the playlist that was playing, or continue that playlist after it "
+        "was interrupted. Use when the user says 'bai tiep', 'qua bai', 'bai khac', 'next' or "
+        "'mo tiep danh sach'. Only works after self.music.play_playlist.",
+        PropertyList(),
+        [](const PropertyList&) -> ToolResult {
+            std::string url = RelayBase() + "/music/playlist?next=1";
+            if (!GetInstance().Play(url, "music", "Bài tiếp theo")) {
+                return std::unexpected(std::string("Player is busy, try again in a moment"));
+            }
+            return std::string("Playing the next song of the playlist");
         });
 
     mcp.AddTool(

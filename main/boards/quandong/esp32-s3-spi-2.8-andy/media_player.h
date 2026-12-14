@@ -20,7 +20,8 @@ class MediaPlayer {
 public:
     static MediaPlayer& GetInstance();
 
-    // Registers the MCP tools: self.music.play_song, self.radio.play, self.radio.list,
+    // Registers the MCP tools: self.music.play_song, self.music.play_playlist, self.music.next,
+    // self.radio.play, self.radio.list,
     // self.podcast.play, self.podcast.list, self.media.stop.
     static void RegisterMcpTools();
 
