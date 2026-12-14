@@ -12,6 +12,8 @@
 #include <esp_adc/adc_oneshot.h>
 #include <esp_timer.h>
 
+#include <algorithm>
+
 #ifndef BATTERY_DIVIDER
 #define BATTERY_DIVIDER 2.0f   // battery voltage = pin voltage x this
 #endif
@@ -114,48 +116,55 @@ public:
         return pct;
     }
 
-    // Three steps for the screen: 2 = green (plenty), 1 = yellow (charge soon), 0 = red (almost empty),
-    // -1 = no reading. The ADC only sees the cell voltage, which sags whenever the speaker or Wi-Fi draws
-    // current, so a percent number jumps around. The steps use wide gaps between going down and coming
-    // back up, a new step must hold for a minute before it shows, and readings taken while sound is
-    // playing are skipped (up to 15 min, so a long music session still warns about a flat battery).
-    static int Level(bool busy) {
-        struct L { int level = -1; int cand = -1; int64_t cand_since = 0; int64_t busy_since = 0; };
-        static L l;
+    // The percent shown on screen, made to look calm: the voltage-only gauge is only an estimate (it sags
+    // whenever the speaker or Wi-Fi draws current, and plugging the charger in lifts it), so
+    //  - readings taken while sound is playing are skipped (up to 15 min, then used anyway),
+    //  - the number moves in 5 % steps, one step at a time, and only after the reading has stayed past
+    //    the next step for a while (1 min going down, 2 min going up),
+    //  - unplugged it only goes down, on the charger it only goes up,
+    //  - plugging in or pulling out the charger keeps the number as it is (3 min hold).
+    // -1 = no reading.
+    static int Display(bool busy) {
+        struct D { int shown = -1; int dir = 0; int64_t since = 0; int64_t busy_since = 0; int64_t hold_until = 0; bool chg = false; };
+        static D d;
         const int64_t now = esp_timer_get_time();
         if (busy) {
-            if (!l.busy_since) l.busy_since = now;
-            if (l.level >= 0 && now - l.busy_since < 15LL * 60 * 1000000) return l.level;
+            if (!d.busy_since) d.busy_since = now;
+            if (d.shown >= 0 && now - d.busy_since < 15LL * 60 * 1000000) return d.shown;
         } else {
-            l.busy_since = 0;
+            d.busy_since = 0;
         }
         const int pct = Percent();
-        if (pct < 0) return -1;
-        if (l.level < 0) {
-            l.level = pct >= 40 ? 2 : (pct >= 15 ? 1 : 0);
-            return l.level;
+        if (pct < 0) return d.shown;
+        const bool chg = Charging();
+        if (d.shown < 0) {
+            d.shown = std::min(100, (pct + 2) / 5 * 5);
+            d.chg = chg;
+            return d.shown;
         }
-        int want = l.level;
-        if (l.level == 2) {
-            if (pct < 35) want = pct < 12 ? 0 : 1;
-        } else if (l.level == 1) {
-            if (pct >= 45) want = 2;
-            else if (pct < 12) want = 0;
-        } else if (pct >= 18) {
-            want = pct >= 45 ? 2 : 1;
+        if (chg != d.chg) {                       // charger plugged in or pulled out: keep the number
+            d.chg = chg;
+            d.hold_until = now + 3LL * 60 * 1000000;
+            d.dir = 0;
         }
-        if (want == l.level) {
-            l.cand = -1;
-            return l.level;
+        if (now < d.hold_until) return d.shown;
+        int dir = 0;
+        if (!chg && pct <= d.shown - 5) dir = -1;
+        else if (chg && pct >= d.shown + 5 && d.shown < 100) dir = 1;
+        // The charger guess can miss a plug-in: a reading far above the number still lets it climb (slowly).
+        else if (!chg && pct >= d.shown + 20) dir = 1;
+        if (dir == 0) {
+            d.dir = 0;
+            return d.shown;
         }
-        if (want != l.cand) {
-            l.cand = want;
-            l.cand_since = now;
-        } else if (now - l.cand_since >= 60LL * 1000000) {
-            l.level = want;
-            l.cand = -1;
+        if (dir != d.dir) {
+            d.dir = dir;
+            d.since = now;
+        } else if (now - d.since >= (dir < 0 ? 60LL : 120LL) * 1000000) {
+            d.shown = std::max(0, std::min(100, d.shown + dir * 5));
+            d.since = now;                        // the next step needs its own wait
         }
-        return l.level;
+        return d.shown;
     }
 };
 #else
@@ -163,7 +172,7 @@ class Battery {
 public:
     static bool Charging() { return false; }
     static int Percent() { return -1; }
-    static int Level(bool) { return -1; }
+    static int Display(bool) { return -1; }
 };
 #endif
 
