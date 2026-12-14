@@ -14,7 +14,6 @@
 #include "media_player.h"
 #include "planner.h"
 #include "face_view.h"
-#include "display/lvgl_display/lvgl_theme.h"
 
 #include <cstdio>
 #include <esp_log.h>
@@ -70,20 +69,20 @@ public:
         IdleScreen::Toast(notification, duration_ms);
     }
 
-    // Animated robot face (face_view.cc) in place of the stock emoji. The face has a black
-    // background, so the screen always uses the dark theme (white status text).
+    // Animated robot face (face_view.cc) in place of the stock emoji. Its background follows the
+    // light / dark theme the user chose.
     void SetupUI() override {
         SpiLcdDisplay::SetupUI();
-        auto dark = LvglThemeManager::GetInstance().GetTheme("dark");
-        if (dark) SpiLcdDisplay::SetTheme(dark);
         DisplayLockGuard lock(this);
         FaceView::Create(lv_screen_active());
+        FaceView::SetDark(current_theme_ != nullptr && current_theme_->name() == "dark");
         FaceView::SetEmotion("neutral");
         if (emoji_box_) lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
     }
     void SetTheme(Theme* theme) override {
-        auto dark = LvglThemeManager::GetInstance().GetTheme("dark");
-        SpiLcdDisplay::SetTheme(dark ? dark : theme);
+        SpiLcdDisplay::SetTheme(theme);
+        DisplayLockGuard lock(this);
+        FaceView::SetDark(theme != nullptr && theme->name() == "dark");
     }
     bool SetEmotion(const char* emotion) override {
         if (emotion != nullptr && FaceView::Knows(emotion)) {

@@ -16,5 +16,6 @@ void Create(lv_obj_t* screen);       // once, after LcdDisplay::SetupUI()
 bool Knows(const char* emotion);     // true if the name has a pose (aliases included)
 void SetEmotion(const char* emotion);
 void SetVisible(bool visible);
+void SetDark(bool dark);            // dark theme: black background; light theme: white background
 
 }  // namespace FaceView

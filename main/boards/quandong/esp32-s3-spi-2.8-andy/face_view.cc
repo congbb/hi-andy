@@ -113,9 +113,10 @@ float g_listen = 0;
 int64_t g_last_us = 0;
 bool g_dirty = true;
 
-const lv_color_t kEye = lv_color_hex(0x5EE0C8);
-const lv_color_t kEyeFill = lv_color_hex(0x0B2230);
-const lv_color_t kBg = lv_color_hex(0x000000);
+// colours that change with the light / dark theme
+lv_color_t kEye = lv_color_hex(0x5EE0C8);
+lv_color_t kEyeFill = lv_color_hex(0x0B2230);
+lv_color_t kBg = lv_color_hex(0x000000);
 const lv_color_t kMouth = lv_color_hex(0xFF5F6D);
 const lv_color_t kTongue = lv_color_hex(0xFFB3BA);
 const lv_color_t kLick = lv_color_hex(0xFF8FA0);
@@ -410,6 +411,16 @@ void SetEmotion(const char* emotion) {
     const Pose* p = Find(emotion);
     g_tgt = p ? *p : Pose{};
     g_dirty = true;
+}
+
+void SetDark(bool dark) {
+    kBg = dark ? lv_color_hex(0x000000) : lv_color_hex(0xFFFFFF);
+    kEye = dark ? lv_color_hex(0x5EE0C8) : lv_color_hex(0x0FA88F);
+    kEyeFill = lv_color_hex(0x0B2230);
+    if (g_obj) {
+        lv_obj_set_style_bg_color(g_obj, kBg, 0);
+        lv_obj_invalidate(g_obj);
+    }
 }
 
 void SetVisible(bool visible) {
