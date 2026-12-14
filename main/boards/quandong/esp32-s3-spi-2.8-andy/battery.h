@@ -113,12 +113,57 @@ public:
         last_pct = pct;
         return pct;
     }
+
+    // Three steps for the screen: 2 = green (plenty), 1 = yellow (charge soon), 0 = red (almost empty),
+    // -1 = no reading. The ADC only sees the cell voltage, which sags whenever the speaker or Wi-Fi draws
+    // current, so a percent number jumps around. The steps use wide gaps between going down and coming
+    // back up, a new step must hold for a minute before it shows, and readings taken while sound is
+    // playing are skipped (up to 15 min, so a long music session still warns about a flat battery).
+    static int Level(bool busy) {
+        struct L { int level = -1; int cand = -1; int64_t cand_since = 0; int64_t busy_since = 0; };
+        static L l;
+        const int64_t now = esp_timer_get_time();
+        if (busy) {
+            if (!l.busy_since) l.busy_since = now;
+            if (l.level >= 0 && now - l.busy_since < 15LL * 60 * 1000000) return l.level;
+        } else {
+            l.busy_since = 0;
+        }
+        const int pct = Percent();
+        if (pct < 0) return -1;
+        if (l.level < 0) {
+            l.level = pct >= 40 ? 2 : (pct >= 15 ? 1 : 0);
+            return l.level;
+        }
+        int want = l.level;
+        if (l.level == 2) {
+            if (pct < 35) want = pct < 12 ? 0 : 1;
+        } else if (l.level == 1) {
+            if (pct >= 45) want = 2;
+            else if (pct < 12) want = 0;
+        } else if (pct >= 18) {
+            want = pct >= 45 ? 2 : 1;
+        }
+        if (want == l.level) {
+            l.cand = -1;
+            return l.level;
+        }
+        if (want != l.cand) {
+            l.cand = want;
+            l.cand_since = now;
+        } else if (now - l.cand_since >= 60LL * 1000000) {
+            l.level = want;
+            l.cand = -1;
+        }
+        return l.level;
+    }
 };
 #else
 class Battery {
 public:
     static bool Charging() { return false; }
     static int Percent() { return -1; }
+    static int Level(bool) { return -1; }
 };
 #endif
 

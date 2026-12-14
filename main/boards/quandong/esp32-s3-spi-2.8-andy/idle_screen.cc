@@ -21,6 +21,7 @@
 #include "fw_update.h"
 #include "display/display.h"
 #include "home_info.h"
+#include "media_player.h"
 #include "planner.h"
 #include "settings.h"
 
@@ -444,7 +445,9 @@ void UpdateStatus() {
     std::string s = Planner::GetInstance().StatusText();
     SetIfChanged(g_status, g_cache_status, s);
 
-    int pct = Battery::Percent();
+    // No percent number: the voltage-only gauge is not accurate enough (see Battery::Level).
+    const bool busy = !Application::GetInstance().GetAudioService().IsIdle() || MediaPlayer::GetInstance().IsActive();
+    int pct = Battery::Level(busy);     // -1, or step 0 red / 1 yellow / 2 green
     int chg = (pct >= 0 && Battery::Charging()) ? 1 : 0;
     if (chg != g_bat_chg_last) {
         g_bat_chg_last = chg;
@@ -458,15 +461,11 @@ void UpdateStatus() {
             lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         } else {
-            char b[24];
-            snprintf(b, sizeof(b), "%d%%", pct < 0 ? 0 : (pct > 100 ? 100 : pct));
-            lv_label_set_text(g_bat_pct, b);
-            int w = (18 * pct + 50) / 100;
-            if (w < 2) w = 2;
-            lv_obj_set_width(g_bat_fill, w);
-            uint32_t col = pct <= 15 ? 0xD64545 : (pct <= 30 ? 0xE08A00 : 0x2E9E5B);
-            lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(col), 0);
-            lv_obj_remove_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
+            static const int kW[3] = {5, 11, 18};
+            static const uint32_t kCol[3] = {0xD64545, 0xE0A000, 0x2E9E5B};
+            lv_obj_set_width(g_bat_fill, kW[pct]);
+            lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(kCol[pct]), 0);
+            lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         }
