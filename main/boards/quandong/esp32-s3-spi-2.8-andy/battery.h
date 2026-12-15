@@ -133,9 +133,10 @@ public:
             if (volts > 4.15f) lift = volts >= 4.22f ? 0.05f : 0.19f - (volts - 4.15f) * 2.0f;
             volts -= lift;
         }
-        // Single lithium cell, resting voltage to percent.
-        static const float v[] = {3.30f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
-        static const int p[] = {0, 5, 12, 25, 45, 62, 78, 92, 100};
+        // Single lithium cell, voltage to percent. The board itself loads the cell, so a full one reads about
+        // 4.15 V once the charger is off, not 4.20 V.
+        static const float v[] = {3.30f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.15f};
+        static const int p[] = {0, 5, 12, 25, 45, 62, 78, 93, 100};
         int pct = 100;
         if (volts <= v[0]) {
             pct = 0;
@@ -160,8 +161,27 @@ public:
     //  - unplugged it only goes down, on the charger it only goes up,
     //  - plugging in or pulling out the charger keeps the number as it is (3 min hold).
     //  - on the charger, once the voltage has levelled off near full (CV phase), it climbs on time alone.
+    // The number is kept in NVS ("battery"/"shown") so a reboot carries on from it (see Calm).
     // -1 = no reading.
     static int Display(bool busy) {
+        static int saved = LoadShown();
+        const int shown = Calm(busy);
+        if (shown >= 0 && shown != saved) {       // 5 % steps, so only a few writes per charge cycle
+            saved = shown;
+            Settings s("battery", true);
+            s.SetInt("shown", shown);
+        }
+        return shown;
+    }
+
+private:
+    static int LoadShown() {
+        Settings s("battery", false);
+        int v = s.GetInt("shown", -1);
+        return (v >= 0 && v <= 100) ? v : -1;
+    }
+
+    static int Calm(bool busy) {
         struct D { int shown = -1; int dir = 0; int64_t since = 0; int64_t busy_since = 0; int64_t hold_until = 0; bool chg = false;
                   float cv_top = 0; int64_t cv_since = 0; int64_t cv_step = 0; bool cv_learned = false; };
         static D d;
@@ -178,6 +198,14 @@ public:
         if (d.shown < 0) {
             d.shown = std::min(100, (pct + 2) / 5 * 5);
             d.chg = chg;
+            // Starting up (Wi-Fi, screen) pulls the voltage down, so the first reading is low: a full cell
+            // came back as 90 %. Keep the number from before power-off unless the reading is clearly
+            // different (charged, drained or swapped while off), and let the voltage settle first.
+            const int before = LoadShown();
+            if (before >= 0 && pct >= before - 15 && pct < before + 10) {
+                d.shown = before;
+                d.hold_until = now + 3LL * 60 * 1000000;
+            }
             return d.shown;
         }
         if (chg != d.chg) {                       // charger plugged in or pulled out: keep the number
