@@ -13,6 +13,9 @@
 #include <esp_timer.h>
 
 #include <algorithm>
+#include <cmath>
+
+#include "settings.h"
 
 #ifndef BATTERY_DIVIDER
 #define BATTERY_DIVIDER 2.0f   // battery voltage = pin voltage x this
@@ -21,6 +24,30 @@
 class Battery {
     struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; float top = 0; };
     static St& State() { static St st; return st; }
+
+    // Divider/ADC error differs per board (one board read 4.14 V where the charger holds the cell at
+    // 4.20 V, so a full cell showed ~80 % after a reboot). The factor is learned during charging (see
+    // Display) and kept in NVS ("battery"/"vcal", x10000).
+    static float& Cal() {
+        static float cal = [] {
+            Settings s("battery", false);
+            int32_t v = s.GetInt("vcal", 10000);
+            return (v >= 9500 && v <= 10600) ? v / 10000.0f : 1.0f;
+        }();
+        return cal;
+    }
+    // The charger's CV phase holds the cell at 4.20 V (TP4054): measured is what the gauge reads there.
+    static void LearnCv(float measured) {
+        float cal = Cal();
+        float next = std::clamp(cal * 4.20f / measured, 0.95f, 1.06f);
+        if (std::fabs(next - cal) < 0.003f) return;
+        float k = next / cal;                      // rescale state so the change is not taken as a jump
+        St& st = State();
+        st.prev *= k; st.smooth *= k; st.top *= k;
+        Cal() = next;
+        Settings s("battery", true);
+        s.SetInt("vcal", static_cast<int32_t>(std::lround(next * 10000)));
+    }
 public:
     // The board has no pin that tells us the charger is on (TP4054 CHRG is not wired to a GPIO), so
     // "charging" is guessed from the voltage: it jumps up when USB is plugged in and drops when pulled.
@@ -69,7 +96,7 @@ public:
         } else {
             mv = raw * 3100 / 4095;
         }
-        float volts = mv * BATTERY_DIVIDER / 1000.0f;
+        float volts = mv * BATTERY_DIVIDER / 1000.0f * Cal();
         St& st = State();
         if (!st.have) {
             st.have = true;
@@ -91,10 +118,11 @@ public:
         if (st.smooth >= 4.22f) st.charging = true;  // above what a resting cell can show
         // Pulling the cable out near full gives almost no drop (the charge current is already tiny), so the
         // -0.07 V jump above never comes and the bolt stayed on. On the charger the voltage only rises or
-        // holds; if it sinks 0.05 V below the highest point of this charge, the cell is feeding the board.
+        // holds; if it sinks below the highest point of this charge, the cell is feeding the board. Near the
+        // top the charger holds the voltage dead flat, so a smaller drop is enough there.
         if (st.charging) {
             st.top = std::max(st.top, st.smooth);
-            if (st.smooth < st.top - 0.05f) st.charging = false;
+            if (st.smooth < st.top - (st.top >= 4.12f ? 0.03f : 0.05f)) st.charging = false;
         }
         volts = st.smooth;
         // While charging the cell voltage is pushed up by the charger; take that off.
@@ -135,7 +163,7 @@ public:
     // -1 = no reading.
     static int Display(bool busy) {
         struct D { int shown = -1; int dir = 0; int64_t since = 0; int64_t busy_since = 0; int64_t hold_until = 0; bool chg = false;
-                  float cv_top = 0; int64_t cv_since = 0; int64_t cv_step = 0; };
+                  float cv_top = 0; int64_t cv_since = 0; int64_t cv_step = 0; bool cv_learned = false; };
         static D d;
         const int64_t now = esp_timer_get_time();
         if (busy) {
@@ -175,6 +203,11 @@ public:
                 d.cv_step = 0;
             }
             const bool plateau = d.cv_top >= 4.05f && now - d.cv_since >= 10LL * 60 * 1000000;
+            if (plateau && !d.cv_learned) {
+                d.cv_learned = true;
+                if (d.cv_top >= 4.10f) LearnCv(State().smooth);   // a weak USB supply can stall lower
+                d.cv_top = State().smooth;
+            }
             if (plateau && d.shown < 100 && dir <= 0) {
                 if (!d.cv_step) d.cv_step = now;
                 if (now - d.cv_step >= 8LL * 60 * 1000000) {
@@ -186,6 +219,7 @@ public:
             }
         } else {
             d.cv_top = 0;
+            d.cv_learned = false;
         }
         if (dir == 0) {
             d.dir = 0;
