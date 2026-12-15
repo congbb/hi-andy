@@ -19,7 +19,7 @@
 #endif
 
 class Battery {
-    struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; };
+    struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; float top = 0; };
     static St& State() { static St st; return st; }
 public:
     // The board has no pin that tells us the charger is on (TP4054 CHRG is not wired to a GPIO), so
@@ -79,6 +79,7 @@ public:
             if (jump >= 0.07f) {                    // USB plugged in
                 st.charging = true;
                 st.smooth = volts;
+                st.top = volts;
             } else if (jump <= -0.07f) {            // USB pulled out (or a heavy load started)
                 st.charging = false;
                 st.smooth = volts;
@@ -88,6 +89,13 @@ public:
             st.prev = volts;
         }
         if (st.smooth >= 4.22f) st.charging = true;  // above what a resting cell can show
+        // Pulling the cable out near full gives almost no drop (the charge current is already tiny), so the
+        // -0.07 V jump above never comes and the bolt stayed on. On the charger the voltage only rises or
+        // holds; if it sinks 0.05 V below the highest point of this charge, the cell is feeding the board.
+        if (st.charging) {
+            st.top = std::max(st.top, st.smooth);
+            if (st.smooth < st.top - 0.05f) st.charging = false;
+        }
         volts = st.smooth;
         // While charging the cell voltage is pushed up by the charger; take that off.
         // Measured: 65% -> 58% and 85% -> 75% when unplugged, so the lift is about 0.19 V and stays that
