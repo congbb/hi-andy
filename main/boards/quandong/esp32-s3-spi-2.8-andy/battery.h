@@ -123,9 +123,11 @@ public:
     //    the next step for a while (1 min going down, 2 min going up),
     //  - unplugged it only goes down, on the charger it only goes up,
     //  - plugging in or pulling out the charger keeps the number as it is (3 min hold).
+    //  - on the charger, once the voltage has levelled off near full (CV phase), it climbs on time alone.
     // -1 = no reading.
     static int Display(bool busy) {
-        struct D { int shown = -1; int dir = 0; int64_t since = 0; int64_t busy_since = 0; int64_t hold_until = 0; bool chg = false; };
+        struct D { int shown = -1; int dir = 0; int64_t since = 0; int64_t busy_since = 0; int64_t hold_until = 0; bool chg = false;
+                  float cv_top = 0; int64_t cv_since = 0; int64_t cv_step = 0; };
         static D d;
         const int64_t now = esp_timer_get_time();
         if (busy) {
@@ -153,6 +155,30 @@ public:
         else if (chg && pct >= d.shown + 5 && d.shown < 100) dir = 1;
         // The charger guess can miss a plug-in: a reading far above the number still lets it climb (slowly).
         else if (!chg && pct >= d.shown + 20) dir = 1;
+        // Near the end of a charge the charger holds the cell at a fixed voltage (CV phase): the cell keeps
+        // filling but the voltage barely moves, so the voltage gauge stalls around 70-80 % (seen on a real
+        // board: stuck at 70 % for hours, 80 % after unplugging). Once the charging voltage is high and has
+        // stopped rising for 10 min, climb 5 % every 8 min on time alone, up to 100.
+        if (chg) {
+            const float v = State().smooth;
+            if (!d.cv_top || v > d.cv_top + 0.015f) {
+                d.cv_top = v;
+                d.cv_since = now;
+                d.cv_step = 0;
+            }
+            const bool plateau = d.cv_top >= 4.05f && now - d.cv_since >= 10LL * 60 * 1000000;
+            if (plateau && d.shown < 100 && dir <= 0) {
+                if (!d.cv_step) d.cv_step = now;
+                if (now - d.cv_step >= 8LL * 60 * 1000000) {
+                    d.shown = std::min(100, d.shown + 5);
+                    d.cv_step = now;
+                }
+                d.dir = 0;
+                return d.shown;
+            }
+        } else {
+            d.cv_top = 0;
+        }
         if (dir == 0) {
             d.dir = 0;
             return d.shown;
