@@ -22,6 +22,7 @@ public:
     std::string CancelTimers();
     bool Ringing() const { return ringing_; }
     void StopRinging();
+    void RingFor(const std::string& title, const std::string& sub, int seconds);   // e.g. a print is done
 
     // For the screen: text such as "Hẹn giờ 04:32" or "Báo thức 06:30" (empty when nothing is set).
     std::string StatusText();
@@ -43,7 +44,7 @@ private:
 
     static void OnTick(void* arg);
     void Tick();
-    void Ring(const std::string& title, const std::string& sub);
+    void Ring(const std::string& title, const std::string& sub, int seconds);
     void Load();
     void Save();
 

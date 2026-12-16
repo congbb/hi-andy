@@ -13,6 +13,8 @@
 #include "idle_screen.h"
 #include "media_player.h"
 #include "planner.h"
+#include "printer_link.h"
+#include "printer_view.h"
 #include "face_view.h"
 #include "power_save_timer.h"
 #include "lvgl_theme.h"
@@ -325,6 +327,7 @@ private:
             if (WakeScreen()) return;
             // The server page uses BOOT to change the touch direction while it is open.
             if (IdleScreen::HandleBoot()) return;
+            if (PrinterView::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
             if (Planner::GetInstance().Ringing()) {
                 Planner::GetInstance().StopRinging();
@@ -525,6 +528,7 @@ public:
         Planner::RegisterMcpTools();
         Planner::GetInstance().Start();
         HomeInfo::GetInstance().Start();
+        PrinterLink::GetInstance().Start();
         IdleScreen::Init(display_);
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);

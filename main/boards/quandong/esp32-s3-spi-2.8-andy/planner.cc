@@ -251,11 +251,13 @@ void Planner::StopRinging() {
     IdleScreen::HideAlert();
 }
 
-void Planner::Ring(const std::string& title, const std::string& sub) {
+void Planner::RingFor(const std::string& title, const std::string& sub, int seconds) { Ring(title, sub, seconds); }
+
+void Planner::Ring(const std::string& title, const std::string& sub, int seconds) {
     // An alarm beats whatever is playing.
     MediaPlayer::GetInstance().Stop();
     ringing_ = true;
-    ring_until_us_ = esp_timer_get_time() + kRingSeconds * 1000000;
+    ring_until_us_ = esp_timer_get_time() + static_cast<int64_t>(seconds) * 1000000;
     next_sound_us_ = 0;
     IdleScreen::ShowAlert(title, sub);
     ESP_LOGI(TAG, "Ringing: %s", title.c_str());
@@ -307,7 +309,7 @@ void Planner::Tick() {
             if (changed) Save();
         }
     }
-    if (fire) Ring(ring_title, ring_sub);
+    if (fire) Ring(ring_title, ring_sub, static_cast<int>(kRingSeconds));
 
     if (ringing_) {
         if (now_us >= ring_until_us_) {

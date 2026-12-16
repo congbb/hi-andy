@@ -1,0 +1,93 @@
+#ifndef _PRINTER_LINK_H_
+#define _PRINTER_LINK_H_
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "printer_model.h"
+
+// Talks to a Klipper printer (Moonraker) on the same Wi-Fi network, straight from the board. Network work
+// happens in one task of its own; every public function only touches memory (Save also writes NVS) and may
+// be called from any task.
+class PrinterLink {
+public:
+    enum class Command { kNone, kPause, kResume, kCancel };
+
+    struct Found {
+        std::string host;
+        std::string name;
+        bool denied = false;
+    };
+    struct Scan {
+        bool running = false;
+        bool finished = false;
+        int percent = 0;
+        std::string error;
+        std::vector<Found> found;
+    };
+
+    static PrinterLink& GetInstance();
+    void Start();
+
+    PrinterData Get();
+    bool Configured();
+    bool SaveHost(const std::string& text);      // "" forgets the printer; false = not a LAN address
+    static std::string DeviceId();               // Wi-Fi MAC, the id used for activation
+    static std::string NetworkPrefix();          // "192.168.1." of the current Wi-Fi, "" when offline
+
+    // Checks the last known state, then queues the command. Returns "" when queued, or why it was not.
+    std::string Request(Command command);
+    Command Pending();                           // sent, the printer has not changed state yet
+    std::string Notice();                        // result worth showing for a few seconds
+
+    void StartScan();
+    void StopScan();
+    Scan GetScan();
+
+    void SetWatching(bool watching);             // the printer page is open: ask more often
+    std::string HomeLine(int* percent);          // text for the home screen, "" = nothing to show
+    void DismissFinished();
+
+    static void RegisterMcpTools();
+
+private:
+    PrinterLink() = default;
+    static void TaskEntry(void* arg);
+    void Run();
+    void CheckAccess();
+    void Poll(const std::string& host);
+    void Send(const std::string& host, Command command);
+    void RunScan();
+    int Fetch(const char* method, const std::string& url, int timeout_ms, size_t max_body, std::string* body);
+    void SetNotice(const std::string& text);
+    void Announce();
+
+    std::mutex mutex_;
+    PrinterData data_;
+    std::string host_;
+    Command queued_ = Command::kNone;
+    Command pending_ = Command::kNone;
+    int64_t pending_until_ = 0;
+    std::string notice_;
+    int64_t notice_until_ = 0;
+    Scan scan_;
+    bool scan_request_ = false;
+    bool scan_stop_ = false;
+    bool watching_ = false;
+    bool poll_now_ = false;
+    bool started_ = false;
+
+    // only used by the task
+    int64_t next_access_ = 0;
+    int access_tries_ = 0;
+    std::string estimated_for_;
+    int estimated_s_ = 0;
+
+    std::string finished_title_;   // "Đã in xong", shown on the home screen until somebody looks
+    std::string finished_file_;
+    bool ring_wanted_ = false;
+};
+
+#endif  // _PRINTER_LINK_H_

@@ -1,0 +1,527 @@
+#include "printer_view.h"
+
+#include <lvgl.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <ctime>
+#include <string>
+
+#include "application.h"
+#include "config.h"
+#include "planner.h"
+#include "printer_link.h"
+
+LV_FONT_DECLARE(qd_t12);
+LV_FONT_DECLARE(qd_t16);
+LV_FONT_DECLARE(qd_b20);
+
+namespace {
+
+struct Palette {
+    uint32_t bg, card, border, text, muted, track, main, main_text, danger;
+};
+const Palette kDay = {0xF2F5F3, 0xFFFFFF, 0xC9D4CE, 0x12261E, 0x51675D, 0xD5E0DA, 0xFFC83D, 0x3A2600, 0xC23B3B};
+const Palette kNight = {0x120F08, 0x1D1810, 0x4A3E2A, 0xF2EBDD, 0xA89B7C, 0x3A3020, 0xFFC83D, 0x3A2600, 0xF07A6E};
+constexpr uint32_t kGreen = 0x2E9E5B;
+constexpr uint32_t kAmber = 0xE08A00;
+
+enum class Page { kStatus, kConfirm, kFind, kType };
+enum Action {
+    kActNone,
+    kActClose,
+    kActPauseResume,
+    kActAskCancel,
+    kActCancel,
+    kActBack,
+    kActFind,
+    kActRescan,
+    kActType,
+    kActSave,
+    kActErase,
+    kActKey = 100,      // + character
+    kActPick = 1000,    // + index in the scan result
+};
+
+constexpr uint32_t kTickMs = 200;
+constexpr int kIdleTicks = 60 * 1000 / kTickMs;     // closes by itself after a minute, unless printing
+constexpr int kMaxRows = 3;
+
+std::atomic<bool> g_open_req{false};
+std::atomic<bool> g_close_req{false};
+std::atomic<bool> g_shown{false};
+bool g_touch = true;
+bool g_open = false;
+bool g_over_talk = false;       // opened by voice: stay on top until that conversation ends
+bool g_night = false;
+int g_idle = 0;
+int g_action = kActNone;        // set in LVGL events, handled in the timer (handlers may rebuild the page)
+Page g_page = Page::kStatus;
+std::string g_key;              // what is painted now
+std::string g_input;
+std::string g_type_error;
+
+lv_obj_t* g_root = nullptr;
+lv_obj_t* g_body = nullptr;
+
+const Palette& C() { return g_night ? kNight : kDay; }
+
+bool Night() {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    return t.tm_year >= 124 && (t.tm_hour >= 18 || t.tm_hour < 6);
+}
+
+// ---- small building blocks -----------------------------------------------------------------------
+lv_obj_t* Box(lv_obj_t* parent, int x, int y, int w, int h, int radius, uint32_t color) {
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+lv_obj_t* Text(lv_obj_t* parent, int x, int y, int w, const lv_font_t* font, uint32_t color, const std::string& text,
+               lv_text_align_t align = LV_TEXT_ALIGN_LEFT, lv_label_long_mode_t mode = LV_LABEL_LONG_DOT) {
+    lv_obj_t* l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(l, align, 0);
+    lv_label_set_long_mode(l, mode);
+    lv_obj_set_width(l, w);
+    if (mode == LV_LABEL_LONG_DOT) lv_obj_set_height(l, lv_font_get_line_height(font));
+    lv_obj_set_pos(l, x, y);
+    lv_label_set_text(l, text.c_str());
+    return l;
+}
+
+void OnButton(lv_event_t* e) {
+    g_action = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    g_idle = 0;
+}
+
+enum class Look { kPlain, kMain, kDanger };
+
+void Button(int x, int y, int w, int h, const std::string& text, int action, Look look = Look::kPlain,
+            const lv_font_t* font = &qd_t16) {
+    lv_obj_t* b = Box(g_body, x, y, w, h, 10, look == Look::kMain ? C().main : C().card);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_border_color(
+        b, lv_color_hex(look == Look::kMain ? C().main : look == Look::kDanger ? C().danger : C().border), 0);
+    lv_obj_set_style_opa(b, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, OnButton, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<intptr_t>(action)));
+    lv_obj_t* l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(
+        l, lv_color_hex(look == Look::kMain ? C().main_text : look == Look::kDanger ? C().danger : C().text), 0);
+    lv_label_set_text(l, text.c_str());
+    lv_obj_center(l);
+}
+
+void Bar(int x, int y, int w, int h, int percent, uint32_t color) {
+    Box(g_body, x, y, w, h, h / 2, C().track);
+    percent = std::clamp(percent, 0, 100);
+    if (percent > 0) Box(g_body, x, y, std::max(w * percent / 100, h), h, h / 2, color);
+}
+
+void Header(const std::string& title, const std::string& chip = "", uint32_t chip_color = 0) {
+    Text(g_body, 16, 10, 170, &qd_b20, C().text, title);
+    if (chip.empty()) return;
+    lv_obj_t* l = Text(g_body, 176, 14, 128, &qd_t12, C().text, chip, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_update_layout(l);
+    lv_point_t size;
+    lv_text_get_size(&size, chip.c_str(), &qd_t12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    Box(g_body, 304 - std::min<int>(size.x, 116) - 13, 17, 8, 8, LV_RADIUS_CIRCLE, chip_color);
+}
+
+std::string Temperature(int now, int target) {
+    if (now < 0) return "--";
+    std::string s = std::to_string(now);
+    if (target > 0) s += "/" + std::to_string(target);
+    return s + "°C";
+}
+
+void Fact(int x, const std::string& title, const std::string& value) {
+    lv_obj_t* card = Box(g_body, x, 126, 140, 48, 8, C().card);
+    Text(card, 10, 5, 120, &qd_t12, C().muted, title);
+    Text(card, 10, 22, 120, &qd_t16, C().text, value);
+}
+
+// ---- pages ---------------------------------------------------------------------------------------
+void Message(const std::string& title, const std::string& text) {
+    Text(g_body, 16, 50, 288, &qd_b20, C().text, title, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    Text(g_body, 16, 82, 288, &qd_t16, C().muted, text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+}
+
+void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::string& notice) {
+    if (d.access != PrinterAccess::kAllowed) {
+        Header("Máy in 3D", "VIP", kAmber);
+        if (d.access == PrinterAccess::kDenied) {
+            Message("Cần kích hoạt VIP", "Gửi mã này cho người bán để mở:");
+            lv_obj_t* box = Box(g_body, 16, 120, 288, 46, 8, C().card);
+            lv_obj_t* id = lv_label_create(box);
+            lv_obj_set_style_text_font(id, &qd_b20, 0);
+            lv_obj_set_style_text_color(id, lv_color_hex(C().text), 0);
+            lv_label_set_text(id, PrinterLink::DeviceId().c_str());
+            lv_obj_center(id);
+        } else {
+            Message("Đang kiểm tra kích hoạt", "Cần có Internet để kiểm tra lần đầu.");
+        }
+        if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
+        return;
+    }
+
+    if (d.conn != PrinterConn::kOnline) {
+        switch (d.conn) {
+            case PrinterConn::kNone:
+                Header("Máy in 3D");
+                Message("Chưa chọn máy in", g_touch ? "Dùng cho máy in Klipper (Moonraker) cùng mạng WiFi với thiết bị."
+                                                     : "Nhập IP máy in ở trang cấu hình WiFi, mục Máy in 3D.");
+                break;
+            case PrinterConn::kConnecting:
+                Header("Máy in 3D", "Đang kết nối", kAmber);
+                Message("Đang kết nối...", d.host);
+                break;
+            case PrinterConn::kDenied:
+                Header("Máy in 3D", "Bị từ chối", C().danger);
+                Message("Máy in chưa cho phép", "Thêm IP của thiết bị này vào trusted_clients trong moonraker.conf.");
+                break;
+            case PrinterConn::kNotReady:
+                Header("Máy in 3D", "Chưa sẵn sàng", kAmber);
+                Message("Klipper chưa sẵn sàng", d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')));
+                break;
+            default:
+                Header("Máy in 3D", "Mất kết nối", C().danger);
+                Message("Không thấy máy in", d.host + "\nMáy có thể đang tắt hoặc khác mạng WiFi.");
+                break;
+        }
+        if (g_touch) {
+            Button(16, 190, 184, 40, d.conn == PrinterConn::kNone ? "Tìm máy in" : "Đổi máy in", kActFind,
+                   d.conn == PrinterConn::kNone ? Look::kMain : Look::kPlain);
+            Button(208, 190, 96, 40, "Đóng", kActClose);
+        }
+        return;
+    }
+
+    const bool paused = d.state == PrintState::kPaused;
+    const bool active = d.Active();
+    switch (d.state) {
+        case PrintState::kPrinting: Header("Máy in 3D", "Đang in", kGreen); break;
+        case PrintState::kPaused: Header("Máy in 3D", "Tạm dừng", kAmber); break;
+        case PrintState::kComplete: Header("Máy in 3D", "Đã in xong", kGreen); break;
+        case PrintState::kError: Header("Máy in 3D", "Lỗi", C().danger); break;
+        default: Header("Máy in 3D", "Đang rảnh", kGreen); break;
+    }
+
+    if (active || d.state == PrintState::kComplete) {
+        Text(g_body, 16, 42, 288, &qd_t16, C().text, d.file);
+        Bar(16, 70, 226, 16, d.percent, paused ? kAmber : kGreen);
+        Text(g_body, 246, 64, 58, &qd_b20, C().text, std::to_string(d.percent) + "%", LV_TEXT_ALIGN_RIGHT);
+        std::string left = !active          ? "Mất " + PrinterModel::Duration(d.total_s)
+                           : d.left_s >= 0 ? "Còn " + PrinterModel::Duration(d.left_s)
+                                           : "Đã in " + PrinterModel::Duration(d.done_s);
+        Text(g_body, 16, 98, 164, &qd_t16, C().muted, left);
+        if (d.layer >= 0 && d.layers > 0) {
+            Text(g_body, 180, 98, 124, &qd_t16, C().muted,
+                 "Lớp " + std::to_string(d.layer) + "/" + std::to_string(d.layers), LV_TEXT_ALIGN_RIGHT);
+        }
+    } else if (d.state == PrintState::kError) {
+        Text(g_body, 16, 46, 288, &qd_t16, C().text, d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')),
+             LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    } else {
+        Text(g_body, 16, 52, 288, &qd_b20, C().text, "Sẵn sàng in");
+        Text(g_body, 16, 82, 288, &qd_t16, C().muted,
+             d.state == PrintState::kCancelled && !d.file.empty() ? "Đã hủy: " + d.file : d.host);
+    }
+    Fact(16, "Đầu in", Temperature(d.nozzle, d.nozzle_target));
+    Fact(164, "Bàn in", Temperature(d.bed, d.bed_target));
+
+    if (pending != PrinterLink::Command::kNone || !notice.empty()) {
+        const std::string text = pending == PrinterLink::Command::kPause    ? "Đang tạm dừng..."
+                                 : pending == PrinterLink::Command::kResume ? "Đang in tiếp..."
+                                 : pending == PrinterLink::Command::kCancel ? "Đang hủy bản in..."
+                                                                            : notice;
+        Text(g_body, 16, 200, g_touch ? 184 : 288, &qd_t12, pending == PrinterLink::Command::kNone ? C().danger : C().muted,
+             text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+        if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
+    } else if (!g_touch) {
+        Text(g_body, 16, 204, 288, &qd_t12, C().muted, "Bấm BOOT để đóng");
+    } else if (active) {
+        Button(16, 190, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
+        Button(130, 190, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
+        Button(222, 190, 82, 40, "Đóng", kActClose);
+    } else {
+        Button(16, 190, 184, 40, "Đổi máy in", kActFind);
+        Button(208, 190, 96, 40, "Đóng", kActClose);
+    }
+}
+
+void PaintConfirm(const PrinterData& d) {
+    Header("Hủy bản in?");
+    Text(g_body, 16, 52, 288, &qd_t16, C().text, d.file + " đã in được " + std::to_string(d.percent) + "%.",
+         LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    Text(g_body, 16, 112, 288, &qd_t16, C().muted, "Bản in đã hủy không thể in tiếp.", LV_TEXT_ALIGN_LEFT,
+         LV_LABEL_LONG_WRAP);
+    Button(16, 178, 140, 50, "Không", kActBack, Look::kMain, &qd_b20);
+    Button(164, 178, 140, 50, "Hủy in", kActCancel, Look::kDanger, &qd_b20);
+}
+
+void PaintFind(const PrinterLink::Scan& scan) {
+    Header("Tìm máy in", scan.running ? "Đang tìm " + std::to_string(scan.percent) + "%" : "", kAmber);
+    Bar(16, 42, 288, 6, scan.percent, kGreen);
+    int y = 58;
+    for (int i = 0; i < static_cast<int>(scan.found.size()) && i < kMaxRows; ++i) {
+        const auto& f = scan.found[i];
+        std::string text = f.host;
+        if (f.denied) {
+            text += " · cần cấp quyền";
+        } else if (!f.name.empty()) {
+            text += " · " + f.name;
+        }
+        Button(16, y, 288, 38, text, kActPick + i, i == 0 ? Look::kMain : Look::kPlain);
+        y += 43;
+    }
+    if (scan.found.empty()) {
+        const std::string text = scan.running          ? "Đang dò mạng WiFi này, mất khoảng nửa phút. Hãy bật máy in."
+                                 : scan.error.empty() ? "Không thấy máy in Klipper nào. Kiểm tra máy đã bật và cùng "
+                                                        "mạng WiFi, hoặc nhập IP bằng tay."
+                                                      : scan.error;
+        Text(g_body, 16, 70, 288, &qd_t16, C().muted, text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    }
+    if (scan.running) {
+        Button(16, 190, 184, 40, "Nhập IP", kActType);
+    } else {
+        Button(16, 190, 88, 40, "Tìm lại", kActRescan);
+        Button(112, 190, 88, 40, "Nhập IP", kActType);
+    }
+    Button(208, 190, 96, 40, "Đóng", kActClose);
+}
+
+void PaintType() {
+    lv_obj_t* field = Box(g_body, 12, 8, 296, 38, 8, C().card);
+    lv_obj_set_style_border_width(field, 2, 0);
+    lv_obj_set_style_border_color(field, lv_color_hex(g_type_error.empty() ? C().border : C().danger), 0);
+    if (g_type_error.empty()) {
+        Text(field, 10, 4, 270, &qd_b20, C().text, g_input + "_");
+    } else {
+        Text(field, 10, 9, 270, &qd_t16, C().danger, g_type_error);
+    }
+    static const char kKeys[] = "123456789.0:";
+    for (int i = 0; i < 12; ++i) {
+        Button(12 + (i % 3) * 68, 54 + (i / 3) * 46, 62, 40, std::string(1, kKeys[i]), kActKey + kKeys[i], Look::kPlain,
+               &qd_b20);
+    }
+    Button(220, 54, 88, 40, "Xóa", kActErase);
+    Button(220, 100, 88, 86, "Lưu", kActSave, Look::kMain, &qd_b20);
+    Button(220, 192, 88, 40, "Quay lại", kActBack);
+}
+
+// ---- behaviour -----------------------------------------------------------------------------------
+void GoTo(Page page) {
+    if (g_page == Page::kFind && page != Page::kFind) PrinterLink::GetInstance().StopScan();
+    g_page = page;
+    g_key.clear();
+}
+
+void DoClose() {
+    if (!g_open) return;
+    GoTo(Page::kStatus);
+    g_open = false;
+    PrinterLink::GetInstance().SetWatching(false);
+}
+
+void DoOpen() {
+    g_open = true;
+    g_idle = 0;
+    g_over_talk = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+    GoTo(Page::kStatus);
+    auto& link = PrinterLink::GetInstance();
+    link.SetWatching(true);
+    link.DismissFinished();
+}
+
+void Handle(int action) {
+    auto& link = PrinterLink::GetInstance();
+    if (action >= kActPick) {
+        const auto scan = link.GetScan();
+        const size_t i = action - kActPick;
+        if (i < scan.found.size()) {
+            link.SaveHost(scan.found[i].host);
+            GoTo(Page::kStatus);
+        }
+        return;
+    }
+    if (action >= kActKey) {
+        g_type_error.clear();
+        if (g_input.size() < 21) g_input += static_cast<char>(action - kActKey);
+        return;
+    }
+    switch (action) {
+        case kActClose: DoClose(); break;
+        case kActPauseResume:
+            link.Request(link.Get().state == PrintState::kPaused ? PrinterLink::Command::kResume
+                                                                 : PrinterLink::Command::kPause);
+            break;
+        case kActAskCancel: GoTo(Page::kConfirm); break;
+        case kActCancel:
+            link.Request(PrinterLink::Command::kCancel);
+            GoTo(Page::kStatus);
+            break;
+        case kActBack: GoTo(g_page == Page::kType ? Page::kFind : Page::kStatus); break;
+        case kActFind:
+            GoTo(Page::kFind);
+            link.StartScan();
+            break;
+        case kActRescan: link.StartScan(); break;
+        case kActType:
+            GoTo(Page::kType);
+            g_type_error.clear();
+            g_input = PrinterLink::NetworkPrefix();
+            break;
+        case kActErase:
+            g_type_error.clear();
+            if (!g_input.empty()) g_input.pop_back();
+            break;
+        case kActSave:
+            if (g_input.empty() || !link.SaveHost(g_input)) {
+                g_type_error = "IP chưa đúng, vd 192.168.1.15";
+            } else {
+                GoTo(Page::kStatus);
+            }
+            break;
+        default: break;
+    }
+}
+
+// Everything that is drawn, as text: the page is rebuilt only when it changes.
+std::string Key(const PrinterData& d, PrinterLink::Command pending, const std::string& notice,
+                const PrinterLink::Scan& scan) {
+    char buf[200];
+    std::string key = std::to_string(static_cast<int>(g_page)) + (g_night ? "n" : "d");
+    switch (g_page) {
+        case Page::kFind:
+            return key + std::to_string(scan.percent) + (scan.running ? "r" : "s") + std::to_string(scan.found.size());
+        case Page::kType:
+            return key + g_input + "|" + g_type_error;
+        default:
+            snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|%d|", (int)d.access, (int)d.conn,
+                     (int)d.state, d.percent, (d.left_s + 30) / 60, d.left_s < 0 ? (d.done_s + 30) / 60 : 0, d.layer,
+                     d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target, (int)pending);
+            return key + buf + d.file + "|" + d.host + "|" + d.message + "|" + notice;
+    }
+}
+
+void Build() {
+    g_root = Box(lv_screen_active(), 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, kDay.bg);
+    lv_obj_add_flag(g_root, LV_OBJ_FLAG_CLICKABLE);   // touches must not reach the home screen below
+    lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+    g_body = Box(g_root, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, kDay.bg);
+}
+
+bool Touching() {
+    for (lv_indev_t* in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) return true;
+    }
+    return false;
+}
+
+void Show(bool show) {
+    if (show && !g_root) Build();
+    if (g_shown.load() != show) {
+        g_shown = show;
+        if (show) {
+            lv_obj_remove_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clean(g_body);
+            g_key.clear();
+        }
+    }
+    // The home screen moves itself to the front when a conversation ends.
+    if (show && lv_obj_get_index(g_root) != static_cast<int32_t>(lv_obj_get_child_count(lv_obj_get_parent(g_root))) - 1) {
+        lv_obj_move_foreground(g_root);
+    }
+}
+
+void OnTick(lv_timer_t*) {
+    if (g_open_req.exchange(false)) DoOpen();
+    if (g_close_req.exchange(false)) DoClose();
+    if (const int action = g_action; action != kActNone) {
+        g_action = kActNone;
+        if (g_open) Handle(action);
+    }
+    if (!g_open) {
+        if (g_shown) Show(false);
+        return;
+    }
+
+    const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
+    if (idle) g_over_talk = false;
+    const bool ringing = Planner::GetInstance().Ringing();
+    Show((idle || g_over_talk) && !ringing);
+    if (!g_shown) return;
+
+    auto& link = PrinterLink::GetInstance();
+    const auto data = link.Get();
+    const auto scan = g_page == Page::kFind ? link.GetScan() : PrinterLink::Scan();
+    if (g_page == Page::kConfirm && !data.Active()) GoTo(Page::kStatus);   // it ended while we were asking
+
+    if (Touching() || scan.running) g_idle = 0;
+    if (++g_idle > kIdleTicks) {
+        if (g_page == Page::kStatus && data.Active()) {
+            g_idle = 0;
+        } else if (g_page == Page::kConfirm) {
+            GoTo(Page::kStatus);
+            g_idle = 0;
+        } else {
+            DoClose();
+            Show(false);
+            return;
+        }
+    }
+
+    g_night = Night();
+    const auto pending = link.Pending();
+    const auto notice = link.Notice();
+    const std::string key = Key(data, pending, notice, scan);
+    // Not while a finger is down: rebuilding would swallow the click.
+    if (key == g_key || (Touching() && !g_key.empty())) return;
+    g_key = key;
+    lv_obj_clean(g_body);
+    lv_obj_set_style_bg_color(g_body, lv_color_hex(C().bg), 0);
+    switch (g_page) {
+        case Page::kStatus: PaintStatus(data, pending, notice); break;
+        case Page::kConfirm: PaintConfirm(data); break;
+        case Page::kFind: PaintFind(scan); break;
+        case Page::kType: PaintType(); break;
+    }
+}
+
+}  // namespace
+
+namespace PrinterView {
+
+void Init(bool has_touch) {
+    g_touch = has_touch;
+    lv_timer_create(OnTick, kTickMs, nullptr);
+}
+
+void Open() { g_open_req = true; }
+
+void Close() { g_close_req = true; }
+
+bool HandleBoot() {
+    if (!g_shown.load() || g_touch) return false;
+    g_close_req = true;
+    return true;
+}
+
+}  // namespace PrinterView

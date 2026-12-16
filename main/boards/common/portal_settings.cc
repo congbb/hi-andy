@@ -3,6 +3,7 @@
 #include "audio/wake_word_choices.h"
 #include "mcp_tools.h"
 #include "ota.h"
+#include "printer_address.h"
 #include "settings.h"
 
 #include <nvs.h>
@@ -497,6 +498,43 @@ constexpr Translation kWakeWordTranslations[] = {
     {"zh-CN", "model.invalid", "唤醒词无效。"},
 };
 
+#ifdef CONFIG_BOARD_TYPE_ANDY_QUANDONG_S3_2_8_LCD
+constexpr Translation kPrinterTranslations[] = {
+    {"vi-VN", "title", "Máy in 3D"},
+    {"vi-VN", "help", "Cho máy in Klipper (Moonraker) cùng mạng WiFi. Địa chỉ chỉ lưu trong thiết bị."},
+    {"vi-VN", "host.label", "IP máy in"},
+    {"vi-VN", "host.help", "Ví dụ 192.168.1.15. Để trống nếu không dùng."},
+    {"vi-VN", "host.invalid", "Nhập IP trong mạng nhà, ví dụ 192.168.1.15, hoặc để trống."},
+};
+
+Values LoadPrinter() {
+    Settings settings(PrinterAddress::kNamespace, false);
+    return Values{{"host", settings.GetString(PrinterAddress::kKey)}};
+}
+
+SaveResult SavePrinter(const Values& values) {
+    const auto entry = values.find("host");
+    if (entry == values.end()) {
+        return {};
+    }
+    const auto* text = std::get_if<std::string>(&entry->second);
+    std::string host;
+    if (text == nullptr || !PrinterAddress::Normalize(*text, &host)) {
+        return {"host", "Enter a local IP address such as 192.168.1.15, or leave this blank.", "host.invalid"};
+    }
+    nvs_handle_t nvs;
+    auto result = nvs_open(PrinterAddress::kNamespace, NVS_READWRITE, &nvs);
+    if (result == ESP_OK) {
+        result = nvs_set_str(nvs, PrinterAddress::kKey, host.c_str());
+        if (result == ESP_OK) {
+            result = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    return StorageError(result);
+}
+#endif
+
 Values LoadWakeWord() {
     Settings settings(kWakeWordNvsNamespace, false);
     std::string model = settings.GetString(kWakeWordNvsKey);
@@ -591,6 +629,19 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
              },
          .save = SaveTavilyKey},
     };
+
+#ifdef CONFIG_BOARD_TYPE_ANDY_QUANDONG_S3_2_8_LCD
+    groups.insert(groups.begin(),
+                  Group{.id = "printer",
+                        .title = "3D printer",
+                        .help = "For a Klipper (Moonraker) printer on the same Wi-Fi network.",
+                        .fields = {{.id = "host", .label = "Printer IP address",
+                                    .help = "For example 192.168.1.15. Leave blank if not used.",
+                                    .max_length = 40}},
+                        .translations = kPrinterTranslations,
+                        .load = LoadPrinter,
+                        .save = SavePrinter});
+#endif
 
     // Offer a wake-word picker only when the build packs more than one model.
     const auto choices = GetWakeWordChoices();

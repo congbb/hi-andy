@@ -23,6 +23,8 @@
 #include "home_info.h"
 #include "media_player.h"
 #include "planner.h"
+#include "printer_link.h"
+#include "printer_view.h"
 #include "settings.h"
 
 #define TAG "IdleScreen"
@@ -76,6 +78,7 @@ lv_obj_t *g_card, *g_icon, *g_temp, *g_hum, *g_desc;
 lv_obj_t *g_tile_hdr[2], *g_tile_val[2], *g_tile_box[2];
 lv_obj_t *g_foot;
 lv_obj_t *g_np, *g_np_text, *g_np_bar[4];
+lv_obj_t *g_pr, *g_pr_fill, *g_pr_text;     // 3D print progress, touch to open the printer page
 lv_obj_t *g_alert, *g_alert_time, *g_alert_title, *g_alert_sub;
 lv_obj_t *g_toast, *g_toast_text;
 lv_timer_t* g_timer = nullptr;
@@ -85,6 +88,8 @@ bool g_night_known = false;
 bool g_alert_shown = false;
 bool g_force = false;
 bool g_np_shown = false;
+bool g_pr_shown = false;
+std::string g_pr_cache;
 int64_t g_toast_until = 0;
 uint32_t g_tick = 0;
 constexpr uint32_t kRedraw = 0xFFFFFFFFu;   // 'draw the info again no matter what'
@@ -206,6 +211,8 @@ void MakeTile(int i, int x) {
     lv_obj_align(g_tile_val[i], LV_ALIGN_BOTTOM_MID, 0, -2);
 }
 
+void OnPrintLine(lv_event_t*) { PrinterView::Open(); }
+
 void Build() {
     g_root = Plain(lv_screen_active(), 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT);
     lv_obj_set_style_bg_opa(g_root, LV_OPA_COVER, 0);
@@ -289,6 +296,19 @@ void Build() {
     lv_obj_set_width(g_foot, 164);
     lv_obj_set_style_text_align(g_foot, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(g_foot, 146, 216);
+
+    // 3D print line, covers the holiday line while the printer works (music wins over both)
+    g_pr = Box(g_root, 146, 209, 164, 28, 8, R_TILE);
+    lv_obj_set_style_clip_corner(g_pr, true, 0);
+    lv_obj_add_flag(g_pr, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_pr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_pr, OnPrintLine, LV_EVENT_CLICKED, nullptr);
+    g_pr_fill = FixedColor(g_pr, 0, 24, 0, 4, 0, 0x2E9E5B);
+    g_pr_text = Label(g_pr, &qd_t12, R_TEXT, "");
+    lv_label_set_long_mode(g_pr_text, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(g_pr_text, 152);
+    lv_obj_set_style_text_align(g_pr_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(g_pr_text, 6, 5);
 
     // now-playing strip, covers the holiday line while something plays
     g_np = Box(g_root, 146, 211, 164, 24, 8, R_ACCENT);
@@ -477,6 +497,30 @@ void UpdateStatus() {
     }
 }
 
+// One line at the bottom right: music, else the 3D print, else the next holiday.
+void UpdateFoot() {
+    auto show = [](lv_obj_t* o, bool on) {
+        if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    };
+    show(g_np, g_np_shown);
+    show(g_pr, g_pr_shown && !g_np_shown);
+    show(g_foot, !g_pr_shown && !g_np_shown);
+}
+
+void UpdatePrintLine() {
+    int percent = 0;
+    const std::string text = PrinterLink::GetInstance().HomeLine(&percent);
+    if (text != g_pr_cache) {
+        g_pr_cache = text;
+        lv_label_set_text(g_pr_text, text.c_str());
+        lv_obj_set_width(g_pr_fill, 164 * percent / 100);
+    }
+    if (g_pr_shown != !text.empty()) {
+        g_pr_shown = !text.empty();
+        UpdateFoot();
+    }
+}
+
 void UpdateEqualizer() {
     float lvl = static_cast<float>(g_level.load()) / 100.0f;
     g_level_smooth = std::max(lvl, g_level_smooth * 0.8f);
@@ -520,7 +564,8 @@ const char* const kPrivateOta = "https://go.bonion.cloud/ota/";
 lv_obj_t *g_pk = nullptr, *g_pk_cur = nullptr, *g_pk_hint = nullptr, *g_pk_dot = nullptr;
 lv_obj_t *g_pk_btn[2] = {nullptr, nullptr};
 lv_obj_t* g_pk_close = nullptr;
-lv_obj_t* g_pk_up = nullptr;        // "Kiểm tra cập nhật" button on the server page
+lv_obj_t* g_pk_up = nullptr;        // "Cập nhật" button on the server page
+lv_obj_t* g_pk_pr = nullptr;        // "Máy in 3D" button on the server page
 // update page (opened from the server page)
 lv_obj_t *g_up = nullptr, *g_up_msg = nullptr, *g_up_cur = nullptr, *g_up_hint = nullptr;
 lv_obj_t *g_up_barbg = nullptr, *g_up_barfill = nullptr, *g_up_pct = nullptr, *g_up_go = nullptr, *g_up_close = nullptr;
@@ -532,7 +577,7 @@ std::atomic<bool> g_pk_open{false};
 std::atomic<bool> g_boot_req{false};
 std::atomic<bool> g_boot_long_req{false};
 bool g_has_touch = true;     // false on boards without a touch panel: the server page is driven by BOOT
-int g_pk_sel = 0;            // no-touch: 0 = xiaozhi.me, 1 = own server, 2 = update page, 3 = close
+int g_pk_sel = 0;            // no-touch: 0 = xiaozhi.me, 1 = own server, 2 = update page, 3 = printer page, 4 = close
 uint32_t g_pk_idle = 0;
 int g_touch_mode = 0;
 std::function<void(int)> g_touch_cb;
@@ -573,8 +618,10 @@ void PickerPaint() {
         }
         lv_obj_set_style_border_width(g_pk_up, g_pk_sel == 2 ? 4 : 2, 0);
         lv_obj_set_style_border_color(g_pk_up, lv_color_hex(g_pk_sel == 2 ? 0x12261E : 0xC9D4CE), 0);
-        lv_obj_set_style_border_width(g_pk_close, g_pk_sel == 3 ? 4 : 2, 0);
-        lv_obj_set_style_border_color(g_pk_close, lv_color_hex(g_pk_sel == 3 ? 0x12261E : 0xC9D4CE), 0);
+        lv_obj_set_style_border_width(g_pk_pr, g_pk_sel == 3 ? 4 : 2, 0);
+        lv_obj_set_style_border_color(g_pk_pr, lv_color_hex(g_pk_sel == 3 ? 0x12261E : 0xC9D4CE), 0);
+        lv_obj_set_style_border_width(g_pk_close, g_pk_sel == 4 ? 4 : 2, 0);
+        lv_obj_set_style_border_color(g_pk_close, lv_color_hex(g_pk_sel == 4 ? 0x12261E : 0xC9D4CE), 0);
     }
     lv_label_set_text(g_pk_hint, buf);
 }
@@ -596,6 +643,7 @@ void DoPickServer(int want) {
     for (auto* b : g_pk_btn) lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_pk_up, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_pk_pr, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(g_pk_cur, 16, 70);
     lv_obj_set_style_text_font(g_pk_cur, &qd_b20, 0);
@@ -612,6 +660,7 @@ void OnPickClose(lv_event_t*) { PickerClose(); }
 
 void UpOpen();
 void OnPickUpdate(lv_event_t*) { UpOpen(); }
+void OnPickPrinter(lv_event_t*) { PickerClose(); PrinterView::Open(); }
 
 lv_obj_t* PickerButton(int x, int y, int w, int h, const char* text, const lv_font_t* font) {
     lv_obj_t* b = lv_obj_create(g_pk);
@@ -864,13 +913,19 @@ void PickerOpen() {
         lv_obj_add_event_cb(g_pk_btn[0], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)0);
         lv_obj_add_event_cb(g_pk_btn[1], OnPickServer, LV_EVENT_CLICKED, (void*)(intptr_t)1);
 
-        g_pk_up = PickerButton(16, 174, 184, 34, "Kiểm tra cập nhật", &qd_t16);
+        g_pk_up = PickerButton(16, 174, 96, 34, "Cập nhật", &qd_t16);
         lv_obj_set_style_bg_color(g_pk_up, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_border_color(g_pk_up, lv_color_hex(0xC9D4CE), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(g_pk_up, 0), lv_color_hex(0x12261E), 0);
         lv_obj_add_event_cb(g_pk_up, OnPickUpdate, LV_EVENT_CLICKED, nullptr);
 
-        lv_obj_t* close = PickerButton(208, 174, 96, 34, "Đóng", &qd_t16);
+        g_pk_pr = PickerButton(120, 174, 104, 34, "Máy in 3D", &qd_t16);
+        lv_obj_set_style_bg_color(g_pk_pr, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(g_pk_pr, lv_color_hex(0xC9D4CE), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(g_pk_pr, 0), lv_color_hex(0x12261E), 0);
+        lv_obj_add_event_cb(g_pk_pr, OnPickPrinter, LV_EVENT_CLICKED, nullptr);
+
+        lv_obj_t* close = PickerButton(232, 174, 72, 34, "Đóng", &qd_t16);
         g_pk_close = close;
         lv_obj_set_style_bg_color(close, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_border_color(close, lv_color_hex(0xC9D4CE), 0);
@@ -897,6 +952,7 @@ void PickerOpen() {
     for (auto* b : g_pk_btn) lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(g_pk_close, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(g_pk_up, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(g_pk_pr, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(g_pk_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(g_pk_cur, 16, 44);
     lv_obj_set_style_text_font(g_pk_cur, &qd_t16, 0);
@@ -924,7 +980,8 @@ void PickerTick() {
         if (!g_has_touch) {                       // hold BOOT = confirm the highlighted item
             g_pk_idle = 0;
             if (g_pk_sel == 2) UpOpen();
-            else if (g_pk_sel == 3 || CurrentServer() == g_pk_sel) PickerClose();
+            else if (g_pk_sel == 3) OnPickPrinter(nullptr);
+            else if (g_pk_sel == 4 || CurrentServer() == g_pk_sel) PickerClose();
             else DoPickServer(g_pk_sel);
             return;
         }
@@ -937,7 +994,7 @@ void PickerTick() {
             s.SetInt("touch_mode", g_touch_mode);
             if (g_touch_cb) g_touch_cb(g_touch_mode);
         } else {
-            g_pk_sel = (g_pk_sel + 1) % 4;
+            g_pk_sel = (g_pk_sel + 1) % 5;
         }
         PickerPaint();
         g_pk_idle = 0;
@@ -1061,12 +1118,8 @@ void OnTick(lv_timer_t*) {
         if (np_on) {
             std::string text = np_kind == "radio" ? "Radio: " : np_kind == "podcast" ? "Podcast: " : "";
             lv_label_set_text(g_np_text, (text + np_title).c_str());
-            lv_obj_remove_flag(g_np, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(g_np, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
         }
+        UpdateFoot();
     }
     if (g_np_shown) UpdateEqualizer();
 
@@ -1091,6 +1144,7 @@ void OnTick(lv_timer_t*) {
     if (g_tick % 10 == 0 || g_force) {
         g_force = false;
         UpdateStatus();
+        UpdatePrintLine();
         HomeData d = HomeInfo::GetInstance().Get();
         if (time_ok && d.valid && d.d != t.tm_mday && static_cast<int>(g_tick) - g_last_refresh_tick > 600) {
             g_last_refresh_tick = static_cast<int>(g_tick);
@@ -1123,7 +1177,10 @@ void Init(Display* display) {
     });
     if (!display) return;
     DisplayLockGuard lock(display);
-    if (!g_timer) g_timer = lv_timer_create(OnTick, 100, nullptr);
+    if (!g_timer) {
+        g_timer = lv_timer_create(OnTick, 100, nullptr);
+        PrinterView::Init(g_has_touch);
+    }
 }
 
 bool Visible() { return g_visible.load(); }
