@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <string>
+#include <vector>
 
 #include "application.h"
 #include "config.h"
@@ -40,7 +41,7 @@ constexpr uint32_t kGreen = 0x2E9E5B;
 constexpr uint32_t kAmber = 0xE08A00;
 constexpr uint32_t kHot = 0xE8622C;
 
-enum class Page { kStatus, kConfirm, kFind, kType, kPhone, kControl, kAgain, kStop };
+enum class Page { kStatus, kConfirm, kFind, kType, kPhone, kControl, kAdjust, kMove, kAgain, kAskStop, kStop };
 enum Action {
     kActNone,
     kActClose,
@@ -61,6 +62,19 @@ enum Action {
     kActAskAgain,
     kActAgain,
     kActRestart,
+    kActAskStop,
+    kActStopNow,
+    kActMove,
+    kActStep,
+    kActAdjustNozzle,
+    kActAdjustBed,
+    kActAdjustSpeed,
+    kActAdjustFan,
+    kActAdjustFlow,
+    kActMinus,
+    kActPlus,
+    kActApply,
+    kActMoveKeys = 60,  // + X- X+ Y- Y+ Z- Z+ retract extrude
     kActKey = 100,      // + character
     kActPick = 1000,    // + index in the scan result
 };
@@ -70,6 +84,7 @@ constexpr int kIdleTicks = 60 * 1000 / kTickMs;     // closes by itself after a 
 constexpr int kPhoneIdleTicks = 5 * kIdleTicks;     // time to fetch the phone
 constexpr int kPhoneSavedTicks = 5000 / kTickMs;    // the phone shows the result before its page goes away
 constexpr int kStopTicks = 2000 / kTickMs;          // held this much longer = emergency stop
+constexpr int kWatchTicks = 800 / kTickMs;
 constexpr int kMaxRows = 3;
 
 std::atomic<bool> g_open_req{false};
@@ -78,6 +93,32 @@ std::atomic<bool> g_phone_req{false};
 std::atomic<bool> g_stop_req{false};
 std::atomic<bool> g_shown{false};
 int g_stop_ticks = 0;
+std::atomic<bool> g_stop_watch{false};       // BOOT opened the control page and is still down: holding on stops the printer
+
+// Boards without touch work the control pages with BOOT: click = next key, held = press it.
+constexpr uint32_t kHoldMs = 700;
+constexpr uint32_t kLongMs = 1900;         // the board's long press (2 s) comes next
+std::atomic<bool> g_control_req{false};
+std::atomic<bool> g_key_page{false};       // such a page is on the screen
+std::atomic<bool> g_press_keys{false};     // the last press of BOOT began on it
+std::atomic<uint32_t> g_press_at{0};       // 0 = not pressed
+std::atomic<int> g_clicks{0};
+std::atomic<bool> g_select{false};
+std::vector<int> g_keys;                   // actions on the page, in the order BOOT walks through them
+int g_focus = 0;
+int g_control_focus = 0;
+bool g_armed = false;                      // held long enough, letting go presses the key
+bool g_was_active = false;
+int g_step = 10;                           // millimetres
+
+struct Adjust {
+    const char* what = "";                 // see PrinterModel::BuildSet
+    const char* title = "";
+    int value = 0, step = 5, low = 0, high = 100;
+    bool degrees = false;
+};
+Adjust g_adjust;
+
 long long g_finish = 0;          // when the print should end, Unix time, 0 = unknown
 int g_then_bed = 0;              // nozzle and bed in a row: the bed waits until the nozzle has been sent
 bool g_touch = true;
@@ -90,6 +131,7 @@ int g_phone_saves = 0;          // SaveCount() when the phone page was opened
 bool g_auto_phone = false;      // no touch and no printer yet: show the QR code right away
 int g_action = kActNone;        // set in LVGL events, handled in the timer (handlers may rebuild the page)
 Page g_page = Page::kStatus;
+Page g_stop_back = Page::kStatus;   // after letting go of BOOT on the red page
 std::string g_key;              // what is painted now
 std::string g_input;
 std::string g_type_error;
@@ -427,36 +469,193 @@ void PaintStatus(const PrinterData& d, const std::string& doing, const std::stri
         if (g_touch) Button(208, 193, 96, 40, "Đóng", kActClose);
     } else if (!g_touch) {
         Text(g_body, x, 200, w + 8, &qd_t12, C().muted, "BOOT: bấm để đóng");
-        Text(g_body, x, 216, w + 8, &qd_t12, C().muted, active ? "Giữ 4 giây: dừng khẩn" : "Giữ 2 giây: đổi máy in");
+        Text(g_body, x, 216, w + 8, &qd_t12, C().muted, "Giữ 2 giây: điều khiển");
     } else if (active) {
-        Button(16, 193, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
-        Button(130, 193, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
-        Button(222, 193, 82, 40, "Đóng", kActClose);
+        Button(12, 193, 104, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
+        Button(124, 193, 108, 40, "Điều khiển", kActControl);
+        Button(240, 193, 68, 40, "Đóng", kActClose);
     } else {
         Button(16, 193, 184, 40, "Điều khiển", kActControl, Look::kMain);
         Button(208, 193, 96, 40, "Đóng", kActClose);
     }
 }
 
-void PaintControl(const std::string& doing, const std::string& notice) {
-    Text(g_body, 16, 10, 120, &qd_b20, C().text, "Điều khiển");
-    Text(g_body, 140, 14, 164, &qd_t12, doing.empty() ? C().danger : C().muted, doing.empty() ? notice : doing, LV_TEXT_ALIGN_RIGHT);
-    Button(16, 42, 140, 42, "PLA 210/60", kActPla);
-    Button(164, 42, 140, 42, "PETG 240/75", kActPetg);
-    Button(16, 90, 140, 42, "Tắt nhiệt", kActCooldown);
-    Button(164, 90, 140, 42, "Về gốc", kActHome);
-    Button(16, 138, 140, 42, "In lại", kActAskAgain);
-    Button(164, 138, 140, 42, "Đổi máy in", kActFind);
-    Button(16, 190, 288, 40, "Quay lại", kActBack);
+// ---- control page ---------------------------------------------------------------------------------
+enum class Tone { kPlain, kMain, kDanger, kWarm };
+
+// A key with a small caption above its text. The one BOOT is on gets a ring (boards without touch).
+void Tile(int x, int y, int w, int h, const std::string& caption, const std::string& text, int action, Tone tone = Tone::kPlain,
+          const lv_font_t* font = &qd_t16) {
+    const bool focus = !g_touch && static_cast<int>(g_keys.size()) == g_focus;
+    const uint32_t red_bg = g_night ? 0x3A1512 : 0xFBE3E0;
+    const uint32_t bg = tone == Tone::kMain ? C().main : tone == Tone::kDanger ? red_bg : focus && g_armed ? C().track : C().card;
+    const uint32_t edge = tone == Tone::kMain ? C().main : tone == Tone::kDanger ? C().danger : C().border;
+    const uint32_t color = tone == Tone::kMain     ? C().main_text
+                           : tone == Tone::kDanger ? C().danger
+                           : tone == Tone::kWarm   ? (g_night ? 0xFF9A5C : 0xB8470F)
+                                                   : C().text;
+    g_keys.push_back(action);
+    lv_obj_t* b = Box(g_body, x, y, w, h, 9, bg);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(edge), 0);
+    lv_obj_set_style_opa(b, LV_OPA_60, LV_STATE_PRESSED);
+    if (focus) {
+        lv_obj_set_style_outline_width(b, g_armed ? 5 : 3, 0);
+        lv_obj_set_style_outline_pad(b, g_armed ? 0 : 1, 0);
+        lv_obj_set_style_outline_color(b, lv_color_hex(g_night ? 0x2FC4B0 : 0x0E8073), 0);
+    }
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, OnButton, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<intptr_t>(action)));
+    if (!caption.empty()) {
+        Text(b, 2, 2, w - 6, &qd_t12, tone == Tone::kPlain || tone == Tone::kWarm ? C().muted : color, caption, LV_TEXT_ALIGN_CENTER);
+        Text(b, 2, 18, w - 6, font, color, text, LV_TEXT_ALIGN_CENTER);
+    } else {
+        Text(b, 2, (h - 2 - lv_font_get_line_height(font)) / 2, w - 6, font, color, text, LV_TEXT_ALIGN_CENTER);
+    }
+}
+
+void Grid(int i, const std::string& caption, const std::string& text, int action, Tone tone = Tone::kPlain) {
+    Tile(10 + (i % 3) * 102, 62 + (i / 3) * 52, 96, 46, caption, text, action, tone);
+}
+
+void Gauge(int x, bool nozzle, int now, int target, int limit) {
+    const bool hot = target > 0;
+    if (nozzle) NozzleIcon(x, 11, hot ? kHot : C().muted); else BedIcon(x - 1, 12, hot ? kHot : C().muted);
+    const std::string value = Temperature(now, 0);
+    Text(g_body, x + 22, 5, 54, &qd_b20, C().text, value);
+    Text(g_body, x + 25 + TextWidth(&qd_b20, value), 12, 44, &qd_t12, C().muted, hot ? "/" + std::to_string(target) : "tắt");
+    Box(g_body, x, 38, 92, 5, 2, g_night ? 0x1C3833 : 0xBFD9D2);
+    const int full = hot ? target : limit > 0 ? limit : nozzle ? 300 : 110;
+    const int w = 92 * std::clamp(now, 0, full) / full;
+    if (w > 3) Box(g_body, x, 38, w, 5, 2, hot ? kHot : C().muted);
+}
+
+// Temperatures and state, the same on all control pages.
+void PaintTop(const PrinterData& d) {
+    Box(g_body, 0, 0, DISPLAY_WIDTH, 54, 0, g_night ? 0x0B1F1C : 0xDDEFEA);
+    Gauge(12, true, d.nozzle, d.nozzle_target, d.limits.nozzle);
+    Gauge(124, false, d.bed, d.bed_target, d.limits.bed);
+    std::string state, detail;
+    if (d.Active()) {
+        state = d.state == PrintState::kPaused ? "Tạm dừng" : "Đang in";
+        detail = std::to_string(d.percent) + "%";
+    } else {
+        state = d.state == PrintState::kError ? "Báo lỗi" : "Đang rảnh";
+        if (d.homed.find('z') != std::string::npos) {
+            char buf[24];
+            snprintf(buf, sizeof(buf), "Z %.1f", d.pos[2]);
+            detail = buf;
+        }
+    }
+    Text(g_body, 224, 7, 86, &qd_t12, C().muted, state, LV_TEXT_ALIGN_RIGHT);
+    Text(g_body, 224, d.Active() ? 23 : 25, 86, d.Active() ? &qd_b20 : &qd_t16, C().text, detail, LV_TEXT_ALIGN_RIGHT);
+}
+
+// Last line: what the printer is doing, why it refused, or how to use the button.
+void PaintHint(const std::string& doing, const std::string& notice) {
+    const std::string& text = doing.empty() ? notice : doing;
+    if (text.empty()) {
+        Text(g_body, 8, 219, 304, &qd_t12, C().muted,
+             g_touch   ? "Chạm để chọn, hoặc ra lệnh bằng giọng nói"
+             : g_armed ? "Thả nút ra để chọn"
+                       : "BOOT: bấm để chuyển ô, giữ để chọn",
+             LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    const bool wide = TextWidth(&qd_t12, text) > 304;
+    if (wide) Box(g_body, 0, 198, DISPLAY_WIDTH, 42, 0, C().card);
+    Text(g_body, 8, wide ? 202 : 219, 304, &qd_t12, doing.empty() ? C().danger : C().text, text, LV_TEXT_ALIGN_CENTER,
+         LV_LABEL_LONG_WRAP);
+}
+
+std::string Percent(int value) { return value < 0 ? "--" : std::to_string(value) + "%"; }
+
+std::string Degrees(int target) { return target > 0 ? std::to_string(target) + "°" : "Tắt"; }
+
+void PaintControl(const PrinterData& d, const std::string& doing, const std::string& notice) {
+    PaintTop(d);
+    if (d.Active()) {
+        Grid(0, "Bản in", d.state == PrintState::kPaused ? "In tiếp" : "Tạm dừng", kActPauseResume, Tone::kMain);
+        Grid(1, "Bản in", "Hủy in", kActAskCancel, Tone::kDanger);
+        Grid(2, "Khẩn cấp", "Dừng máy", kActAskStop, Tone::kDanger);
+        Grid(3, "Đầu in", Degrees(d.nozzle_target), kActAdjustNozzle, Tone::kWarm);
+        Grid(4, "Bàn in", Degrees(d.bed_target), kActAdjustBed, Tone::kWarm);
+        Grid(5, "Tốc độ in", Percent(d.speed), kActAdjustSpeed);
+        Grid(6, "Quạt", Percent(d.fan), kActAdjustFan);
+        Grid(7, "Dòng nhựa", Percent(d.flow), kActAdjustFlow);
+    } else {
+        Grid(0, "Nung PLA", "210/60°", kActPla, Tone::kWarm);
+        Grid(1, "Nung PETG", "240/75°", kActPetg, Tone::kWarm);
+        Grid(2, "Nhiệt độ", "Tắt hết", kActCooldown);
+        Grid(3, d.last.file.empty() ? "Bản gần nhất" : d.last.file, "In lại", kActAskAgain, Tone::kMain);
+        Grid(4, "Các trục", "Về gốc", kActHome);
+        Grid(5, "Trục, nhựa", "Di chuyển", kActMove);
+        Grid(6, "Quạt", Percent(d.fan), kActAdjustFan);
+        Grid(7, "Máy in", "Đổi máy", kActFind);
+    }
+    Grid(8, "", "Quay lại", kActBack);
+    if (g_touch) {   // the gauges open the same page as the tiles, also while the printer is idle
+        for (const int i : {0, 1}) {
+            lv_obj_t* o = Box(g_body, 4 + i * 112, 0, 108, 54, 0, 0);
+            lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+            lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(o, OnButton, LV_EVENT_CLICKED,
+                                reinterpret_cast<void*>(static_cast<intptr_t>(i ? kActAdjustBed : kActAdjustNozzle)));
+        }
+    }
+    PaintHint(doing, notice);
+}
+
+void PaintAdjust(const PrinterData& d, const std::string& doing, const std::string& notice) {
+    PaintTop(d);
+    const Adjust& a = g_adjust;
+    const std::string number = std::to_string(a.value), unit = a.degrees ? "°" : "%";
+    const int wide = TextWidth(&qd_n58, number);
+    Text(g_body, 10, 62, 300, &qd_t16, C().text, a.title, LV_TEXT_ALIGN_CENTER);
+    Tile(14, 96, 70, 62, "", "-" + std::to_string(a.step), kActMinus, Tone::kPlain, &qd_b20);
+    Tile(236, 96, 70, 62, "", "+" + std::to_string(a.step), kActPlus, Tone::kPlain, &qd_b20);
+    Text(g_body, 157 - wide / 2, 102, wide + 4, &qd_n58, a.degrees ? (g_night ? 0xFF9A5C : 0xB8470F) : C().text, number);
+    Text(g_body, 160 + wide / 2, a.degrees ? 98 : 121, 24, &qd_b20, C().muted, unit);
+    Text(g_body, 90, 149, 140, &qd_t12, C().muted, "Từ " + std::to_string(a.low) + " đến " + std::to_string(a.high) + unit,
+         LV_TEXT_ALIGN_CENTER);
+    Tile(164, 172, 142, 40, "", a.value == 0 ? "Tắt" : "Đặt " + number + unit, kActApply, Tone::kMain);
+    Tile(14, 172, 142, 40, "", "Quay lại", kActBack);
+    PaintHint(doing, notice);
+}
+
+void PaintMove(const PrinterData& d, const std::string& doing, const std::string& notice) {
+    PaintTop(d);
+    Tile(10, 112, 48, 46, "", "X-", kActMoveKeys + 0);
+    Tile(118, 112, 48, 46, "", "X+", kActMoveKeys + 1);
+    Tile(64, 164, 48, 46, "", "Y-", kActMoveKeys + 2);
+    Tile(64, 60, 48, 46, "", "Y+", kActMoveKeys + 3);
+    Tile(182, 112, 60, 46, "", "Z-", kActMoveKeys + 4);
+    Tile(182, 60, 60, 46, "", "Z+", kActMoveKeys + 5);
+    Tile(250, 112, 60, 46, "", "Rút", kActMoveKeys + 6);
+    Tile(250, 60, 60, 46, "", "Đùn", kActMoveKeys + 7);
+    Tile(182, 164, 60, 46, "Mỗi lần", std::to_string(g_step) + "mm", kActStep);
+    Tile(64, 112, 48, 46, "", "Gốc", kActHome, Tone::kMain);
+    Tile(250, 164, 60, 46, "", "Xong", kActBack);
+    PaintHint(doing, notice);
+}
+
+void Question(const std::string& title, const std::string& text, const std::string& more, const std::string& yes, int action,
+              Tone tone) {
+    Header(title);
+    Text(g_body, 16, 50, 288, &qd_t16, C().text, text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    Text(g_body, 16, 106, 288, &qd_t16, C().muted, more, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    Tile(16, 164, 140, 48, "", "Không", kActBack, Tone::kPlain, &qd_b20);
+    Tile(164, 164, 140, 48, "", yes, action, tone, &qd_b20);
+    PaintHint("", "");
 }
 
 void PaintAgain(const PrinterData& d) {
-    Header("In lại?");
-    Text(g_body, 16, 52, 288, &qd_t16, C().text, d.last.file, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
-    Text(g_body, 16, 112, 288, &qd_t16, C().muted, "Bàn in đã dọn trống chưa? Máy sẽ tự nung và chạy ngay.", LV_TEXT_ALIGN_LEFT,
-         LV_LABEL_LONG_WRAP);
-    Button(16, 178, 140, 50, "Không", kActBack, Look::kPlain, &qd_b20);
-    Button(164, 178, 140, 50, "In ngay", kActAgain, Look::kMain, &qd_b20);
+    Question("In lại?", d.last.file, "Bàn in đã dọn trống chưa? Máy sẽ tự nung và chạy ngay.", "In ngay", kActAgain, Tone::kMain);
+}
+
+void PaintAskStop() {
+    Question("Dừng khẩn cấp?", "Máy ngắt nhiệt và động cơ ngay, bản in sẽ hỏng.", "Dùng khi máy in gặp sự cố.", "Dừng ngay", kActStopNow,
+             Tone::kDanger);
 }
 
 void PaintStop() {
@@ -469,13 +668,8 @@ void PaintStop() {
 }
 
 void PaintConfirm(const PrinterData& d) {
-    Header("Hủy bản in?");
-    Text(g_body, 16, 52, 288, &qd_t16, C().text, d.file + " đã in được " + std::to_string(d.percent) + "%.",
-         LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
-    Text(g_body, 16, 112, 288, &qd_t16, C().muted, "Bản in đã hủy không thể in tiếp.", LV_TEXT_ALIGN_LEFT,
-         LV_LABEL_LONG_WRAP);
-    Button(16, 178, 140, 50, "Không", kActBack, Look::kMain, &qd_b20);
-    Button(164, 178, 140, 50, "Hủy in", kActCancel, Look::kDanger, &qd_b20);
+    Question("Hủy bản in?", d.file + " đã in được " + std::to_string(d.percent) + "%.", "Bản in đã hủy không thể in tiếp.", "Hủy in",
+             kActCancel, Tone::kDanger);
 }
 
 void PaintFind(const PrinterLink::Scan& scan) {
@@ -590,8 +784,17 @@ void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::
 void GoTo(Page page) {
     if (g_page == Page::kFind && page != Page::kFind) PrinterLink::GetInstance().StopScan();
     if (g_page == Page::kPhone && page != Page::kPhone) PrinterLink::GetInstance().ClosePhonePage();
+    if (g_page == Page::kControl && page != Page::kControl) g_control_focus = g_focus;
     g_page = page;
+    g_focus = page == Page::kControl ? g_control_focus : page == Page::kAdjust ? 1 : 0;
+    g_clicks = 0;
+    g_select = false;
     g_key.clear();
+}
+
+bool KeyPage(Page page) {
+    return page == Page::kControl || page == Page::kAdjust || page == Page::kMove || page == Page::kAgain || page == Page::kAskStop ||
+           page == Page::kConfirm;
 }
 
 void DoClose() {
@@ -603,7 +806,13 @@ void DoClose() {
 }
 
 void DoOpen() {
+    if (g_open && KeyPage(g_page)) {     // a spoken command while the control page is open: stay there
+        g_idle = 0;
+        g_over_talk = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+        return;
+    }
     g_open = true;
+    g_control_focus = 0;
     g_idle = 0;
     g_over_talk = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
     g_auto_phone = !g_touch;
@@ -621,11 +830,39 @@ void DoPhone() {
     g_phone_saved = 0;
     g_idle = 0;
     GoTo(Page::kPhone);
+    g_key_page = false;
     link.OpenPhonePage();
 }
 
 void Say(const std::string& why) {
     if (!why.empty()) PrinterLink::GetInstance().SetNotice(why);
+}
+
+void OpenAdjust(int action) {
+    const auto d = PrinterLink::GetInstance().Get();
+    const bool printing = d.state == PrintState::kPrinting;
+    Adjust a;
+    switch (action) {
+        case kActAdjustNozzle:
+            a = {"nozzle", "Nhiệt độ đầu in", d.nozzle_target > 0 ? d.nozzle_target : 200, 5, printing ? 150 : 0, d.limits.nozzle, true};
+            break;
+        case kActAdjustBed: a = {"bed", "Nhiệt độ bàn in", d.bed_target > 0 ? d.bed_target : 60, 5, 0, d.limits.bed, true}; break;
+        case kActAdjustSpeed: a = {"speed", "Tốc độ in", d.speed, 10, 10, 300, false}; break;
+        case kActAdjustFan: a = {"fan", "Quạt làm mát", std::max(0, d.fan), 10, 0, 100, false}; break;
+        default: a = {"flow", "Dòng nhựa", d.flow, 5, 50, 150, false}; break;
+    }
+    if (a.high <= a.low) {
+        Say("Chưa đọc được giới hạn nhiệt của máy in, đợi vài giây");
+        return;
+    }
+    a.value = std::clamp(a.value, a.low, a.high);
+    g_adjust = a;
+    GoTo(Page::kAdjust);
+}
+
+void MoveKey(int key) {
+    static const char* const kWhat[] = {"move_x", "move_y", "move_z", "extrude"};
+    Say(PrinterLink::GetInstance().Set(kWhat[key / 2], key % 2 ? g_step : -g_step));
 }
 
 void Handle(int action) {
@@ -644,18 +881,46 @@ void Handle(int action) {
         if (g_input.size() < 21) g_input += static_cast<char>(action - kActKey);
         return;
     }
+    if (action >= kActMoveKeys && action < kActMoveKeys + 8) {
+        MoveKey(action - kActMoveKeys);
+        return;
+    }
     switch (action) {
         case kActClose: DoClose(); break;
         case kActPauseResume:
-            link.Request(link.Get().state == PrintState::kPaused ? PrinterLink::Command::kResume
-                                                                 : PrinterLink::Command::kPause);
+            Say(link.Request(link.Get().state == PrintState::kPaused ? PrinterLink::Command::kResume : PrinterLink::Command::kPause));
             break;
-        case kActAskCancel: GoTo(Page::kConfirm); break;
-        case kActCancel:
-            link.Request(PrinterLink::Command::kCancel);
+        case kActAskStop: GoTo(Page::kAskStop); break;
+        case kActStopNow:
+            link.EmergencyStop();
             GoTo(Page::kStatus);
             break;
-        case kActBack: GoTo(g_page == Page::kType ? Page::kFind : g_page == Page::kAgain ? Page::kControl : Page::kStatus); break;
+        case kActMove: GoTo(Page::kMove); break;
+        case kActStep: g_step = g_step == 10 ? 1 : 10; break;
+        case kActAdjustNozzle:
+        case kActAdjustBed:
+        case kActAdjustSpeed:
+        case kActAdjustFan:
+        case kActAdjustFlow: OpenAdjust(action); break;
+        case kActMinus:
+        case kActPlus:
+            // Steps land on round numbers, whatever the value was: 208 goes to 210, not 213.
+            g_adjust.value = action == kActPlus ? (g_adjust.value / g_adjust.step + 1) * g_adjust.step
+                                                : (g_adjust.value - 1) / g_adjust.step * g_adjust.step;
+            g_adjust.value = std::clamp(g_adjust.value, g_adjust.low, g_adjust.high);
+            break;
+        case kActApply: {
+            const std::string why = link.Set(g_adjust.what, g_adjust.value);
+            Say(why);
+            if (why.empty()) GoTo(Page::kControl);
+            break;
+        }
+        case kActAskCancel: GoTo(Page::kConfirm); break;
+        case kActCancel:
+            Say(link.Request(PrinterLink::Command::kCancel));
+            GoTo(Page::kStatus);
+            break;
+        case kActBack: GoTo(g_page == Page::kType ? Page::kFind : KeyPage(g_page) && g_page != Page::kControl ? Page::kControl : Page::kStatus); break;
         case kActControl: GoTo(Page::kControl); break;
         case kActPla:
         case kActPetg: {
@@ -681,6 +946,10 @@ void Handle(int action) {
             GoTo(Page::kStatus);
             break;
         case kActFind:
+            if (!g_touch) {
+                DoPhone();
+                break;
+            }
             GoTo(Page::kFind);
             link.StartScan();
             break;
@@ -719,7 +988,16 @@ std::string Key(const PrinterData& d, const std::string& doing, const std::strin
         case Page::kType:
             return key + g_input + "|" + g_type_error;
         case Page::kControl:
-            return key + doing + "|" + notice;
+        case Page::kAdjust:
+        case Page::kMove:
+            snprintf(buf, sizeof(buf), "|%d %d|%d %d %d %d|%d %d %d|%d %d|%d %d|%d %d|%s %.1f|", (int)d.state, d.percent, d.nozzle,
+                     d.nozzle_target, d.bed, d.bed_target, d.fan, d.speed, d.flow, d.limits.nozzle, d.limits.bed, g_focus, (int)g_armed,
+                     g_adjust.value, g_step, d.homed.substr(0, 8).c_str(), d.pos[2]);
+            return key + buf + d.last.file + "|" + doing + "|" + notice;
+        case Page::kAgain:
+        case Page::kAskStop:
+        case Page::kConfirm:
+            return key + std::to_string(g_focus) + (g_armed ? "a" : "-") + std::to_string(d.percent) + d.file + "|" + d.last.file;
         case Page::kStop:
             return key + std::to_string(g_stop_ticks);
         default:
@@ -766,24 +1044,48 @@ void OnTick(lv_timer_t*) {
     if (g_open_req.exchange(false)) DoOpen();
     if (g_close_req.exchange(false)) DoClose();
     if (g_phone_req.exchange(false)) DoPhone();
+    if (g_control_req.exchange(false)) {
+        if (!g_open) DoOpen();
+        const auto d = PrinterLink::GetInstance().Get();
+        if (!KeyPage(g_page) && d.access == PrinterAccess::kAllowed && d.conn == PrinterConn::kOnline) {
+            g_auto_phone = false;
+            g_control_focus = 0;
+            GoTo(Page::kControl);
+        }
+    }
     if (g_stop_req.exchange(false)) {
         if (!g_open) DoOpen();
         g_auto_phone = false;
         g_stop_ticks = 0;
+        g_stop_back = KeyPage(g_page) ? Page::kControl : Page::kStatus;
         GoTo(Page::kStop);
+    }
+    // Held on after the control page opened: the red page takes over, still 4 s in all.
+    if (g_stop_watch) {
+        if (gpio_get_level(BOOT_BUTTON_GPIO) != 0) {
+            g_stop_watch = false;
+            g_stop_ticks = 0;
+        } else if (++g_stop_ticks >= kWatchTicks) {
+            g_stop_watch = false;
+            if (g_open && PrinterLink::GetInstance().Get().Active()) {
+                g_stop_back = Page::kControl;
+                GoTo(Page::kStop);
+            }
+        }
     }
     if (const int action = g_action; action != kActNone) {
         g_action = kActNone;
         if (g_open) Handle(action);
     }
     if (!g_open) {
+        g_key_page = false;
         if (g_shown) Show(false);
         return;
     }
 
     if (g_page == Page::kStop) {
         if (gpio_get_level(BOOT_BUTTON_GPIO) != 0) {
-            GoTo(Page::kStatus);
+            GoTo(g_stop_back);
         } else if (++g_stop_ticks >= kStopTicks) {
             PrinterLink::GetInstance().EmergencyStop();
             GoTo(Page::kStatus);
@@ -798,10 +1100,35 @@ void OnTick(lv_timer_t*) {
     if (idle) g_over_talk = false;
     const bool ringing = Planner::GetInstance().Ringing();
     Show(((idle || g_over_talk) && !ringing) || g_page == Page::kStop);
-    if (!g_shown) return;
+    if (!g_shown) {
+        g_key_page = false;
+        return;
+    }
 
     auto& link = PrinterLink::GetInstance();
     const auto data = link.Get();
+    // A print began or ended: the tiles change their meaning, so nothing that was pressed before counts.
+    if (data.Active() != g_was_active) {
+        g_was_active = data.Active();
+        g_control_focus = g_focus = 0;
+        g_clicks = 0;
+        g_select = false;
+        if (KeyPage(g_page)) GoTo(Page::kControl);
+        g_press_keys = false;
+    }
+    if (KeyPage(g_page) && (data.conn != PrinterConn::kOnline || data.access != PrinterAccess::kAllowed)) GoTo(Page::kStatus);
+    if (KeyPage(g_page) && !g_touch && !g_key.empty()) {
+        if (const int clicks = g_clicks.exchange(0); clicks > 0 && !g_keys.empty()) {
+            g_focus = (g_focus + clicks) % static_cast<int>(g_keys.size());
+            g_idle = 0;
+        }
+        if (g_select.exchange(false) && g_focus < static_cast<int>(g_keys.size())) {
+            g_idle = 0;
+            Handle(g_keys[g_focus]);
+        }
+    }
+    const uint32_t press_at = g_press_at;
+    g_armed = press_at != 0 && g_press_keys && lv_tick_elaps(press_at) >= kHoldMs;
     if (g_auto_phone && data.access != PrinterAccess::kUnknown) {
         g_auto_phone = false;
         if (data.conn == PrinterConn::kNone) DoPhone();
@@ -813,14 +1140,12 @@ void OnTick(lv_timer_t*) {
         if (g_phone_saved && ++g_phone_saved > kPhoneSavedTicks) GoTo(Page::kStatus);
     }
     const auto scan = g_page == Page::kFind || g_page == Page::kPhone ? link.GetScan() : PrinterLink::Scan();
-    if (g_page == Page::kConfirm && !data.Active()) GoTo(Page::kStatus);   // it ended while we were asking
-    if ((g_page == Page::kControl || g_page == Page::kAgain) && (data.Active() || data.conn != PrinterConn::kOnline)) GoTo(Page::kStatus);
 
     if (Touching() || (scan.running && g_page == Page::kFind)) g_idle = 0;
     if (++g_idle > (g_page == Page::kPhone ? kPhoneIdleTicks : kIdleTicks)) {
         if (g_page == Page::kStatus && data.Active()) {
             g_idle = 0;
-        } else if (g_page == Page::kConfirm) {
+        } else if (KeyPage(g_page) && data.Active()) {
             GoTo(Page::kStatus);
             g_idle = 0;
         } else {
@@ -839,11 +1164,15 @@ void OnTick(lv_timer_t*) {
     // Not while a finger is down: rebuilding would swallow the click.
     if (key == g_key || (Touching() && !g_key.empty())) return;
     g_key = key;
+    g_keys.clear();
     lv_obj_clean(g_body);
     lv_obj_set_style_bg_color(g_body, lv_color_hex(C().bg), 0);
     switch (g_page) {
         case Page::kStatus: PaintStatus(data, doing, notice); break;
-        case Page::kControl: PaintControl(doing, notice); break;
+        case Page::kControl: PaintControl(data, doing, notice); break;
+        case Page::kAdjust: PaintAdjust(data, doing, notice); break;
+        case Page::kMove: PaintMove(data, doing, notice); break;
+        case Page::kAskStop: PaintAskStop(); break;
         case Page::kAgain: PaintAgain(data); break;
         case Page::kStop: PaintStop(); break;
         case Page::kConfirm: PaintConfirm(data); break;
@@ -851,6 +1180,7 @@ void OnTick(lv_timer_t*) {
         case Page::kType: PaintType(); break;
         case Page::kPhone: PaintPhone(data, scan, url); break;
     }
+    g_key_page = !g_touch && KeyPage(g_page);
     lv_obj_update_layout(g_body);   // a touch that lands before the next frame must find the new buttons
 }
 
@@ -865,23 +1195,53 @@ void Init(bool has_touch) {
 
 void Open() { g_open_req = true; }
 
+void OpenControl() { g_control_req = true; }
+
 void Close() { g_close_req = true; }
+
+void HandlePress(bool down, bool lit) {
+    if (down) {
+        g_press_keys = g_key_page && lit;    // on a dark screen the press only wakes it
+        g_press_at = lv_tick_get() | 1;
+        return;
+    }
+    const uint32_t at = g_press_at.exchange(0);
+    if (at == 0 || !g_press_keys) return;
+    const uint32_t held = lv_tick_elaps(at);
+    if (held < kHoldMs) {
+        g_clicks++;
+    } else if (held < kLongMs || !PrinterLink::GetInstance().Get().Active()) {
+        g_select = true;
+    }
+}
 
 bool HandleBoot() {
     if (!g_shown.load() || g_touch) return false;
-    g_close_req = true;
+    if (!g_press_keys.load()) g_close_req = true;   // on the control pages HandlePress has done the work
     return true;
 }
 
 bool HandleEmergency() {
     if (!PrinterLink::GetInstance().Get().Active()) return false;
-    g_stop_req = true;
+    if (g_shown.load() && !g_touch && !g_key_page.load()) {
+        g_stop_ticks = 0;
+        g_stop_watch = true;
+        g_control_req = true;
+    } else {
+        g_stop_req = true;
+    }
     return true;
 }
 
 bool HandleBootLong() {
     if (!g_shown.load() || g_touch) return false;
-    g_phone_req = true;
+    if (g_key_page.load()) return true;
+    const auto data = PrinterLink::GetInstance().Get();
+    if (data.conn == PrinterConn::kOnline && data.access == PrinterAccess::kAllowed) {
+        g_control_req = true;
+    } else {
+        g_phone_req = true;
+    }
     return true;
 }
 

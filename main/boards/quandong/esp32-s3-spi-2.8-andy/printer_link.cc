@@ -892,8 +892,17 @@ void PrinterLink::RegisterMcpTools() {
             return names.empty() ? std::string("Không thấy file nào.") : "Các file: " + names + ".";
         });
     mcp.AddTool("self.printer.show",
-                "Open the 3D printer page on the screen. Use when the user says 'mo man hinh may in', 'xem may in'.",
-                PropertyList(), [](const PropertyList&) -> ToolResult {
+                "Open the 3D printer page on the screen. Use when the user says 'mo man hinh may in', 'xem may in'. "
+                "control = true opens the page with the buttons: 'mo trang dieu khien may in'.",
+                PropertyList({Property("control", kPropertyTypeBoolean, false)}), [](const PropertyList& p) -> ToolResult {
+                    if (p["control"].value<bool>()) {
+                        const auto data = GetInstance().Get();
+                        PrinterView::OpenControl();
+                        if (data.access != PrinterAccess::kAllowed || data.conn != PrinterConn::kOnline) {
+                            return PrinterModel::Sentence(data, time(nullptr));
+                        }
+                        return std::string("Đã mở trang điều khiển máy in.");
+                    }
                     PrinterView::Open();
                     return std::string("Đã mở màn hình máy in.");
                 });
