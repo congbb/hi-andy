@@ -11,6 +11,7 @@
 #include <esp_adc/adc_cali_scheme.h>
 #include <esp_adc/adc_oneshot.h>
 #include <esp_timer.h>
+#include <soc/usb_serial_jtag_struct.h>
 
 #include <algorithm>
 #include <cmath>
@@ -22,16 +23,20 @@
 #endif
 
 class Battery {
-    struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; float top = 0; };
+    struct St { bool charging = false; float prev = 0; float smooth = 0; bool have = false; float top = 0;
+                float low = 0;              // lowest since the charger went out: a climb from here means charging
+                int64_t settle_until = 0;   // the load just changed a lot (power-on, long playback): no guessing
+                bool usb = false; };
     static St& State() { static St st; return st; }
 
     // Divider/ADC error differs per board (one board read 4.14 V where the charger holds the cell at
     // 4.20 V, so a full cell showed ~80 % after a reboot). The factor is learned during charging (see
-    // Display) and kept in NVS ("battery"/"vcal", x10000).
+    // Display) and kept in NVS ("battery"/"vcal2", x10000; "vcal" of
+    // 2.6.0.27-31 could be learned from a false "charging" and is not used any more).
     static float& Cal() {
         static float cal = [] {
             Settings s("battery", false);
-            int32_t v = s.GetInt("vcal", 10000);
+            int32_t v = s.GetInt("vcal2", 10000);
             return (v >= 9500 && v <= 10600) ? v / 10000.0f : 1.0f;
         }();
         return cal;
@@ -43,18 +48,48 @@ class Battery {
         if (std::fabs(next - cal) < 0.003f) return;
         float k = next / cal;                      // rescale state so the change is not taken as a jump
         St& st = State();
-        st.prev *= k; st.smooth *= k; st.top *= k;
+        st.prev *= k; st.smooth *= k; st.top *= k; st.low *= k;
         Cal() = next;
         Settings s("battery", true);
-        s.SetInt("vcal", static_cast<int32_t>(std::lround(next * 10000)));
+        s.SetInt("vcal2", static_cast<int32_t>(std::lround(next * 10000)));
     }
+    static constexpr int64_t kSettleUs = 45LL * 1000000;
+
+    // A computer on the USB port sends a frame every millisecond, so its counter runs: that is certain, unlike
+    // the voltage. A wall charger sends nothing and leaves the guess to Percent(). Called several times a second.
+    static void PollUsb() {
+        static int64_t last_us = 0;
+        static uint32_t last = 0;
+        static int same = 0;
+        const int64_t now = esp_timer_get_time();
+        if (last_us && now - last_us < 150000) return;
+        const uint32_t frame = USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        const bool first = last_us == 0;
+        last_us = now;
+        if (first) { last = frame; return; }
+        St& st = State();
+        if (frame != last) {
+            last = frame;
+            same = 0;
+            if (!st.usb) {
+                st.usb = st.charging = true;
+                st.top = st.smooth;
+            }
+        } else if (st.usb && ++same >= 4) {       // quiet for over half a second: pulled out
+            st.usb = st.charging = false;
+            st.low = st.smooth;
+            st.settle_until = now + kSettleUs;
+        }
+    }
+
 public:
     // The board has no pin that tells us the charger is on (TP4054 CHRG is not wired to a GPIO), so
     // "charging" is guessed from the voltage: it jumps up when USB is plugged in and drops when pulled.
+    // See also PollUsb.
     static bool Charging() { return State().charging; }
 
     // 0..100, or -1 when there is no reading.
-    static int Percent() {
+    static int Percent(bool busy = false) {
         static adc_oneshot_unit_handle_t unit = nullptr;
         static adc_cali_handle_t cali = nullptr;
         static adc_channel_t channel;
@@ -84,12 +119,12 @@ public:
         }
         if (!ok) return -1;
         long sum = 0;
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 32; ++i) {
             int raw = 0;
             adc_oneshot_read(unit, channel, &raw);
             sum += raw;
         }
-        int raw = static_cast<int>(sum / 8);
+        int raw = static_cast<int>(sum / 32);
         int mv = 0;
         if (cali) {
             adc_cali_raw_to_voltage(cali, raw, &mv);
@@ -100,30 +135,45 @@ public:
         St& st = State();
         if (!st.have) {
             st.have = true;
-            st.prev = st.smooth = volts;
+            st.prev = st.smooth = st.top = st.low = volts;
+            st.settle_until = now + kSettleUs;
+        }
+        if (busy) st.settle_until = now + kSettleUs;
+        const float jump = volts - st.prev;         // sampled every ~5 s
+        st.prev = volts;
+        if (now < st.settle_until) {
+            // Wi-Fi and the screen starting pull the voltage down and it comes back up seconds later, which looks
+            // just like a charger going in (seen on a real board: a bolt after every update). Only follow it.
+            st.smooth = volts;
+            st.top = st.charging ? std::max(st.top, volts) : volts;
+            st.low = volts;
+        } else if (jump >= 0.07f) {                 // USB plugged in
+            st.charging = true;
+            st.smooth = st.top = volts;
+        } else if (jump <= -0.07f) {                // USB pulled out (or a heavy load started)
+            st.charging = false;
+            st.smooth = st.low = volts;
         } else {
-            float jump = volts - st.prev;           // sampled every ~5 s
-            if (jump >= 0.07f) {                    // USB plugged in
-                st.charging = true;
-                st.smooth = volts;
-                st.top = volts;
-            } else if (jump <= -0.07f) {            // USB pulled out (or a heavy load started)
-                st.charging = false;
-                st.smooth = volts;
-            } else {
-                st.smooth = st.smooth * 0.7f + volts * 0.3f;
-            }
-            st.prev = volts;
+            st.smooth = st.smooth * 0.6f + volts * 0.4f;
         }
-        if (st.smooth >= 4.22f) st.charging = true;  // above what a resting cell can show
-        // Pulling the cable out near full gives almost no drop (the charge current is already tiny), so the
-        // -0.07 V jump above never comes and the bolt stayed on. On the charger the voltage only rises or
-        // holds; if it sinks below the highest point of this charge, the cell is feeding the board. Near the
-        // top the charger holds the voltage dead flat, so a smaller drop is enough there.
         if (st.charging) {
+            // Pulling the cable out near full gives almost no drop (the charge current is already tiny). On the
+            // charger the voltage only rises or holds; if it sinks below the highest point of this charge, the
+            // cell is feeding the board. Near the top the charger holds it dead flat: a small drop is enough.
             st.top = std::max(st.top, st.smooth);
-            if (st.smooth < st.top - (st.top >= 4.12f ? 0.03f : 0.05f)) st.charging = false;
+            if (st.smooth < st.top - (st.top >= 4.08f ? 0.02f : 0.05f)) {
+                st.charging = false;
+                st.low = st.smooth;
+            }
+        } else {
+            // Switched on with the charger already in: no jump to see, but a cell only climbs when it is charged.
+            st.low = std::min(st.low, st.smooth);
+            if (st.smooth >= st.low + 0.04f || st.smooth >= 4.27f) {
+                st.charging = true;
+                st.top = st.smooth;
+            }
         }
+        if (st.usb) st.charging = true;
         volts = st.smooth;
         // While charging the cell voltage is pushed up by the charger; take that off.
         // Measured: 65% -> 58% and 85% -> 75% when unplugged, so the lift is about 0.19 V and stays that
@@ -165,6 +215,7 @@ public:
     // -1 = no reading.
     static int Display(bool busy) {
         static int saved = LoadShown();
+        PollUsb();
         const int shown = Calm(busy);
         if (shown >= 0 && shown != saved) {       // 5 % steps, so only a few writes per charge cycle
             saved = shown;
@@ -192,7 +243,7 @@ private:
         } else {
             d.busy_since = 0;
         }
-        const int pct = Percent();
+        const int pct = Percent(busy);
         if (pct < 0) return d.shown;
         const bool chg = Charging();
         if (d.shown < 0) {
@@ -233,7 +284,7 @@ private:
             const bool plateau = d.cv_top >= 4.05f && now - d.cv_since >= 10LL * 60 * 1000000;
             if (plateau && !d.cv_learned) {
                 d.cv_learned = true;
-                if (d.cv_top >= 4.10f) LearnCv(State().smooth);   // a weak USB supply can stall lower
+                if (d.cv_top >= 4.10f && State().smooth >= d.cv_top - 0.01f) LearnCv(State().smooth);   // a weak USB supply can stall lower
                 d.cv_top = State().smooth;
             }
             if (plateau && d.shown < 100 && dir <= 0) {
