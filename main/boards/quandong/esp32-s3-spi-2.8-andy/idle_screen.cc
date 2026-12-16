@@ -29,6 +29,7 @@
 
 #define TAG "IdleScreen"
 
+LV_FONT_DECLARE(qd_n9);
 LV_FONT_DECLARE(qd_t12);
 LV_FONT_DECLARE(qd_t16);
 LV_FONT_DECLARE(qd_b20);
@@ -265,8 +266,8 @@ void Build() {
     lv_obj_set_style_line_rounded(g_bat_bolt, true, 0);
     lv_obj_set_pos(g_bat_bolt, 7, 0);
     lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-    g_bat_num = Label(g_bat_body, &qd_t12, R_NONE, "");
-    lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, -1);
+    g_bat_num = Label(g_bat_body, &qd_n9, R_NONE, "");
+    lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, 0);
     g_bat_nub = Box(g_root, 310, 12, 2, 4, 1, R_MUTED);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
