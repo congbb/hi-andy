@@ -176,6 +176,10 @@ void Message(const std::string& title, const std::string& text) {
     Text(g_body, 16, 82, 288, &qd_t16, C().muted, text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
 }
 
+bool LastKnown(const PrinterData& d) {
+    return !d.last.file.empty() && !PrinterModel::LastResult(d.last).empty();
+}
+
 void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::string& notice) {
     if (d.access != PrinterAccess::kAllowed) {
         Header("Máy in 3D", "VIP", kAmber);
@@ -258,9 +262,15 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
         Text(g_body, 16, 46, 288, &qd_t16, C().text, d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')),
              LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
     } else {
-        Text(g_body, 16, 52, 288, &qd_b20, C().text, "Sẵn sàng in");
-        Text(g_body, 16, 82, 288, &qd_t16, C().muted,
-             d.state == PrintState::kCancelled && !d.file.empty() ? "Đã hủy: " + d.file : d.host);
+        Text(g_body, 16, 44, 288, &qd_b20, C().text, "Sẵn sàng in");
+        Text(g_body, 16, 73, 288, &qd_t16, C().muted,
+             d.state == PrintState::kCancelled && !d.file.empty() ? "Đã hủy: " + d.file
+             : LastKnown(d)                                       ? "Gần nhất: " + d.last.file
+                                                                  : d.host);
+        if (d.state == PrintState::kStandby && LastKnown(d)) {
+            const std::string when = PrinterModel::LastWhen(d.last, time(nullptr));
+            Text(g_body, 16, 98, 288, &qd_t12, C().muted, PrinterModel::LastResult(d.last) + (when.empty() ? "" : " " + when));
+        }
     }
     Fact(16, "Đầu in", Temperature(d.nozzle, d.nozzle_target));
     Fact(164, "Bàn in", Temperature(d.bed, d.bed_target));
@@ -510,7 +520,7 @@ std::string Key(const PrinterData& d, PrinterLink::Command pending, const std::s
             snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|%d|", (int)d.access, (int)d.conn,
                      (int)d.state, d.percent, (d.left_s + 30) / 60, d.left_s < 0 ? (d.done_s + 30) / 60 : 0, d.layer,
                      d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target, (int)pending);
-            return key + buf + d.file + "|" + d.host + "|" + d.message + "|" + notice;
+            return key + buf + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + notice;
     }
 }
 

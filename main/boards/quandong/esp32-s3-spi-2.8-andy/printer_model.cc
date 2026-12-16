@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include <cJSON.h>
@@ -146,6 +147,58 @@ int ParseEstimated(const std::string& text) {
     return Int(Num(Obj(json.root, "result"), "estimated_time", 0), 0, 1e8);
 }
 
+bool ParseLastJob(const std::string& text, LastJob* job) {
+    Json json(text);
+    const cJSON* result = Obj(json.root, "result");
+    const cJSON* jobs = result ? cJSON_GetObjectItemCaseSensitive(result, "jobs") : nullptr;
+    if (!cJSON_IsArray(jobs)) return false;
+    *job = LastJob();
+    const cJSON* newest = cJSON_GetArrayItem(jobs, 0);
+    if (!cJSON_IsObject(newest)) return true;   // nothing printed yet
+    const std::string status = Str(newest, "status");
+    job->result = status == "completed"     ? LastJob::Result::kDone
+                  : status == "cancelled"   ? LastJob::Result::kCancelled
+                  : status == "in_progress" ? LastJob::Result::kRunning
+                  : status == "error"       ? LastJob::Result::kFailed
+                                            : LastJob::Result::kInterrupted;   // klippy_shutdown, interrupted...
+    job->file = FileName(Str(newest, "filename"));
+    job->total_s = Int(Num(newest, "total_duration", 0), 0, 1e8);
+    job->ended = static_cast<long long>(std::clamp(Num(newest, "end_time", 0), 0.0, 1e11));
+    return true;
+}
+
+std::string LastResult(const LastJob& job) {
+    switch (job.result) {
+        case LastJob::Result::kDone: return "đã in xong";
+        case LastJob::Result::kCancelled: return "đã bị hủy";
+        case LastJob::Result::kFailed: return "bị lỗi";
+        case LastJob::Result::kInterrupted: return "bị ngắt giữa chừng";
+        default: return "";
+    }
+}
+
+std::string LastWhen(const LastJob& job, time_t now) {
+    // Either clock may be wrong right after power-on: then say nothing.
+    if (job.ended < 1600000000 || now < 1600000000 || job.ended > now + 60) return "";
+    const time_t ended = static_cast<time_t>(job.ended);
+    struct tm a, b;
+    localtime_r(&ended, &a);
+    localtime_r(&now, &b);
+    struct tm noon_a = a, noon_b = b;
+    noon_a.tm_hour = noon_b.tm_hour = 12;
+    noon_a.tm_min = noon_b.tm_min = noon_a.tm_sec = noon_b.tm_sec = 0;
+    const long days = std::lround(difftime(mktime(&noon_b), mktime(&noon_a)) / 86400.0);
+    char buf[48];
+    if (days == 0) {
+        snprintf(buf, sizeof(buf), "lúc %02d:%02d hôm nay", a.tm_hour, a.tm_min);
+    } else if (days == 1) {
+        snprintf(buf, sizeof(buf), "lúc %02d:%02d hôm qua", a.tm_hour, a.tm_min);
+    } else {
+        snprintf(buf, sizeof(buf), "lúc %02d:%02d ngày %d/%d", a.tm_hour, a.tm_min, a.tm_mday, a.tm_mon + 1);
+    }
+    return buf;
+}
+
 bool IsMoonraker(const std::string& text) {
     Json json(text);
     return !Str(Obj(json.root, "result"), "moonraker_version").empty();
@@ -167,7 +220,20 @@ PrinterAccess ParseAccess(const std::string& text) {
     return PrinterAccess::kUnknown;
 }
 
-std::string Sentence(const PrinterData& d) {
+namespace {
+// " Bản in gần nhất là Hop, đã in xong lúc 14:05 hôm nay, mất 50 phút."
+std::string LastSentence(const LastJob& job, time_t now) {
+    const std::string result = LastResult(job);
+    if (result.empty() || job.file.empty()) return "";
+    const std::string when = LastWhen(job, now);
+    std::string s = " Bản in gần nhất là " + job.file + ", " + result;
+    if (!when.empty()) s += " " + when;
+    if (job.total_s > 0) s += (job.result == LastJob::Result::kDone ? ", mất " : ", sau ") + Duration(job.total_s);
+    return s + ".";
+}
+}  // namespace
+
+std::string Sentence(const PrinterData& d, time_t now) {
     if (d.access == PrinterAccess::kDenied) {
         return "Chức năng máy in 3D cần kích hoạt VIP. Mã thiết bị hiện trên màn hình máy in, "
                "người dùng gửi mã đó cho người bán để kích hoạt.";
@@ -180,11 +246,12 @@ std::string Sentence(const PrinterData& d) {
         case PrinterConn::kConnecting:
             return "Đang kết nối máy in, lát nữa hỏi lại.";
         case PrinterConn::kOffline:
-            return "Không kết nối được máy in, có thể máy đang tắt hoặc khác mạng WiFi.";
+            return "Không kết nối được máy in, có thể máy đang tắt hoặc khác mạng WiFi." + LastSentence(d.last, now);
         case PrinterConn::kDenied:
             return "Máy in từ chối thiết bị này, cần thêm IP của thiết bị vào trusted_clients của Moonraker.";
         case PrinterConn::kNotReady:
-            return "Máy in có kết nối nhưng Klipper chưa sẵn sàng" + (d.message.empty() ? "." : ": " + d.message);
+            return "Máy in có kết nối nhưng Klipper chưa sẵn sàng" + (d.message.empty() ? "." : ": " + d.message) +
+                   LastSentence(d.last, now);
         case PrinterConn::kOnline:
             break;
     }
@@ -214,7 +281,9 @@ std::string Sentence(const PrinterData& d) {
     }
     if (d.nozzle >= 0) s += ", đầu in " + std::to_string(d.nozzle) + " độ";
     if (d.bed >= 0) s += ", bàn in " + std::to_string(d.bed) + " độ";
-    return s + ".";
+    s += ".";
+    if (d.state == PrintState::kStandby) s += LastSentence(d.last, now);
+    return s;
 }
 
 }  // namespace PrinterModel

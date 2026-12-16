@@ -96,6 +96,8 @@ private:
     int access_tries_ = 0;
     std::string estimated_for_;
     int estimated_s_ = 0;
+    bool history_due_ = true;      // the last job may have changed since it was read
+    std::string history_for_;      // printer it was read from
 
     std::string finished_title_;   // "Đã in xong", shown on the home screen until somebody looks
     std::string finished_file_;

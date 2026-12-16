@@ -146,7 +146,7 @@ std::string PrinterLink::NetworkPrefix() {
 std::string PrinterLink::Request(Command command) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (data_.access != PrinterAccess::kAllowed || data_.conn != PrinterConn::kOnline) {
-        return PrinterModel::Sentence(data_);
+        return PrinterModel::Sentence(data_, time(nullptr));
     }
     if (queued_ != Command::kNone || pending_ != Command::kNone) return "Máy in đang thực hiện lệnh trước.";
     if (command == Command::kPause && data_.state != PrintState::kPrinting) return "Không có bản in nào đang chạy.";
@@ -407,6 +407,19 @@ void PrinterLink::Poll(const std::string& host) {
                     : status != 0                  ? PrinterConn::kNotReady
                                                    : PrinterConn::kOffline;
     }
+    // The last job: read when the printer comes back, after each print and until its record is closed.
+    bool have_last = false;
+    LastJob last;
+    if (history_for_ != host || !parsed || next.conn != PrinterConn::kOnline || next.Active()) history_due_ = true;
+    history_for_ = host;
+    if (history_due_ && parsed && next.conn == PrinterConn::kOnline && !next.Active()) {
+        std::string history;
+        const int code = Fetch("GET", base + "/server/history/list?limit=1&order=desc", 5000, 16384, &history);
+        have_last = code == 200 && PrinterModel::ParseLastJob(history, &last);
+        // No answer: ask again. An error means this Moonraker keeps no history.
+        history_due_ = code == 0 || (have_last && last.result == LastJob::Result::kRunning);
+    }
+
     failures = status == 0 ? failures + 1 : 0;
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -433,6 +446,7 @@ void PrinterLink::Poll(const std::string& host) {
             ring_wanted_ = true;
         }
         if (next.Active()) finished_title_.clear();
+        next.last = have_last ? last : data_.last;
         data_ = next;
     }
 
@@ -599,10 +613,12 @@ void PrinterLink::RegisterMcpTools() {
     auto& mcp = McpServer::GetInstance();
     mcp.AddTool(
         "self.printer.status",
-        "Status of the user's 3D printer: progress, time left, layer, temperatures. Use when the user asks about "
-        "the 3D printer, e.g. 'may in toi dau roi', 'con bao lau in xong'. Answer in 1-2 short sentences.",
+        "Status of the user's 3D printer: progress, time left, layer, temperatures, and the last print (file, result, "
+        "when it ended, how long it took), also after the printer was restarted. Use when the user asks about the 3D "
+        "printer, e.g. 'may in toi dau roi', 'con bao lau in xong', 'ban in vua xong la gi', 'lan in truoc the nao'. "
+        "Answer in 1-2 short sentences.",
         PropertyList(),
-        [](const PropertyList&) -> ToolResult { return PrinterModel::Sentence(GetInstance().Get()); });
+        [](const PropertyList&) -> ToolResult { return PrinterModel::Sentence(GetInstance().Get(), time(nullptr)); });
     mcp.AddTool(
         "self.printer.control",
         "Pause or resume the 3D print. Only when the user clearly asks, e.g. 'tam dung in', 'in tiep di'. action is "
