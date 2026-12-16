@@ -241,32 +241,33 @@ void Build() {
     lv_obj_t* logo = lv_image_create(g_root);
     lv_image_set_src(logo, &qd_logo);
     lv_obj_set_pos(logo, 143, 2);
-    g_brand = Label(g_root, &qd_t12, R_TEXT, "Xiaozhi Cloud");
-    lv_obj_set_pos(g_brand, 172, 8);
+    // The letters and the battery are both 12 px high, on rows 8..19, level with the middle of the logo.
+    g_brand = Label(g_root, &qd_t16, R_TEXT, "Xiaozhi Cloud");
+    lv_obj_set_pos(g_brand, 173, 1);
     g_status = Label(g_root, &qd_t12, R_MUTED);
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
     lv_obj_set_width(g_status, 106);
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(g_status, 170, 8);
+    lv_obj_set_pos(g_status, 172, 5);
 
     // battery, top right: the number inside the icon, or a bolt while charging (hidden when there is no reading)
-    g_bat_body = Plain(g_root, 281, 7, 31, 16);
-    lv_obj_set_style_radius(g_bat_body, 4, 0);
+    g_bat_body = Plain(g_root, 285, 8, 25, 12);
+    lv_obj_set_style_radius(g_bat_body, 3, 0);
     lv_obj_set_style_border_width(g_bat_body, 1, 0);
     lv_obj_set_style_border_opa(g_bat_body, LV_OPA_COVER, 0);
     Track(g_bat_body, R_NONE, R_NONE, R_MUTED);
-    g_bat_fill = FixedColor(g_bat_body, 1, 1, 27, 12, 2, 0x2E9E5B);
-    static const lv_point_precise_t kBolt[] = {{6, 0}, {1, 6}, {5, 6}, {3, 11}, {8, 4}, {4, 4}, {6, 0}};
+    g_bat_fill = FixedColor(g_bat_body, 1, 1, 21, 8, 2, 0x2E9E5B);
+    static const lv_point_precise_t kBolt[] = {{5, 0}, {1, 5}, {4, 5}, {3, 9}, {7, 4}, {4, 4}, {5, 0}};
     g_bat_bolt = lv_line_create(g_bat_body);
     lv_line_set_points(g_bat_bolt, kBolt, 7);
     lv_obj_set_style_line_width(g_bat_bolt, 2, 0);
     lv_obj_set_style_line_color(g_bat_bolt, lv_color_hex(0xFFB000), 0);
     lv_obj_set_style_line_rounded(g_bat_bolt, true, 0);
-    lv_obj_set_pos(g_bat_bolt, 10, 1);
+    lv_obj_set_pos(g_bat_bolt, 7, 0);
     lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
     g_bat_num = Label(g_bat_body, &qd_t12, R_TEXT, "");
     lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, -1);
-    g_bat_nub = Box(g_root, 312, 12, 2, 6, 1, R_MUTED);
+    g_bat_nub = Box(g_root, 310, 12, 2, 4, 1, R_MUTED);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
 
@@ -496,7 +497,7 @@ void UpdateStatus() {
             char b[8];
             snprintf(b, sizeof(b), "%d", std::clamp(pct, 0, 100));
             lv_label_set_text(g_bat_num, b);
-            int w = (27 * pct + 50) / 100;
+            int w = (21 * pct + 50) / 100;
             if (w < 3) w = 3;
             lv_obj_set_width(g_bat_fill, w);
             // three colours: green, yellow below 40 %, red at 15 % and under
