@@ -265,7 +265,7 @@ void Build() {
     lv_obj_set_pos(g_bat_bolt, 10, 1);
     lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
     g_bat_num = Label(g_bat_body, &qd_t12, R_TEXT, "");
-    lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, -1);
     g_bat_nub = Box(g_root, 312, 12, 2, 6, 1, R_MUTED);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
