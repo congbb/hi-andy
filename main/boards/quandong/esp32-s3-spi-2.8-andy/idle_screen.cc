@@ -481,7 +481,7 @@ void UpdateStatus() {
     if (pct != g_bat_last) {
         g_bat_last = pct;
         if (pct < 0) {
-                    lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         } else {
             int w = (18 * pct + 50) / 100;
@@ -490,7 +490,7 @@ void UpdateStatus() {
             // three colours: green, yellow below 40 %, red at 15 % and under
             uint32_t col = pct <= 15 ? 0xD64545 : (pct < 40 ? 0xE0A000 : 0x2E9E5B);
             lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(col), 0);
-                lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         }
     }
