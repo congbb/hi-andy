@@ -34,6 +34,7 @@ LV_FONT_DECLARE(qd_t16);
 LV_FONT_DECLARE(qd_b20);
 LV_FONT_DECLARE(qd_n58);
 LV_FONT_DECLARE(qd_d76);
+extern "C" const lv_image_dsc_t qd_logo;
 
 namespace {
 
@@ -69,7 +70,7 @@ std::atomic<int> g_level{0};
 // ---- widgets -------------------------------------------------------------------------------------
 std::vector<Styled> g_styled;
 lv_obj_t *g_root, *g_panel, *g_month, *g_day, *g_weekday, *g_divider, *g_lunar_cap, *g_lunar, *g_canchi;
-lv_obj_t *g_hh, *g_colon, *g_mm, *g_status;
+lv_obj_t *g_hh, *g_colon, *g_mm, *g_status, *g_brand;
 lv_obj_t *g_bat_body, *g_bat_fill, *g_bat_nub, *g_bat_pct;
 int g_bat_last = -2;
 int g_bat_chg_last = -1;
@@ -236,12 +237,17 @@ void Build() {
     g_canchi = Label(g_panel, &qd_t12, R_PANEL_TEXT, "");
     lv_obj_align(g_canchi, LV_ALIGN_TOP_MID, 0, 210);
 
-    // right: status line, clock, weather
+    // right: status line, clock, weather. The logo always stays, its name gives way to an alarm or a timer.
+    lv_obj_t* logo = lv_image_create(g_root);
+    lv_image_set_src(logo, &qd_logo);
+    lv_obj_set_pos(logo, 143, 2);
+    g_brand = Label(g_root, &qd_t12, R_TEXT, "Xiaozhi Cloud");
+    lv_obj_set_pos(g_brand, 172, 8);
     g_status = Label(g_root, &qd_t12, R_MUTED);
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_status, 104);
+    lv_obj_set_width(g_status, 82);
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(g_status, 140, 8);
+    lv_obj_set_pos(g_status, 170, 8);
 
     // battery: percent text + little battery icon, top right (hidden when there is no reading)
     g_bat_pct = Label(g_root, &qd_t12, R_MUTED, "");
@@ -463,6 +469,9 @@ void UpdateInfo(const HomeData& d, const struct tm& t, bool time_ok) {
 
 void UpdateStatus() {
     std::string s = Planner::GetInstance().StatusText();
+    if (s != g_cache_status) {
+        if (s.empty()) lv_obj_remove_flag(g_brand, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_brand, LV_OBJ_FLAG_HIDDEN);
+    }
     SetIfChanged(g_status, g_cache_status, s);
 
     // Calm percent (see Battery::Display): 5 % steps, no jump when the charger goes in or out.

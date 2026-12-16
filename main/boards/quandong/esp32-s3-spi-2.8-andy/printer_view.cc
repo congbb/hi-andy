@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <string>
 
@@ -17,6 +18,7 @@
 LV_FONT_DECLARE(qd_t12);
 LV_FONT_DECLARE(qd_t16);
 LV_FONT_DECLARE(qd_b20);
+LV_FONT_DECLARE(qd_n58);
 
 // QR encoder that is already in the firmware through esp_emote_gfx, whose header is private. LVGL's own
 // lv_qrcode carries the same functions, so turning it on makes the link fail with duplicate symbols.
@@ -36,6 +38,7 @@ const Palette kDay = {0xF2F5F3, 0xFFFFFF, 0xC9D4CE, 0x12261E, 0x51675D, 0xD5E0DA
 const Palette kNight = {0x120F08, 0x1D1810, 0x4A3E2A, 0xF2EBDD, 0xA89B7C, 0x3A3020, 0xFFC83D, 0x3A2600, 0xF07A6E};
 constexpr uint32_t kGreen = 0x2E9E5B;
 constexpr uint32_t kAmber = 0xE08A00;
+constexpr uint32_t kHot = 0xE8622C;
 
 enum class Page { kStatus, kConfirm, kFind, kType, kPhone, kControl, kAgain, kStop };
 enum Action {
@@ -75,6 +78,7 @@ std::atomic<bool> g_phone_req{false};
 std::atomic<bool> g_stop_req{false};
 std::atomic<bool> g_shown{false};
 int g_stop_ticks = 0;
+long long g_finish = 0;          // when the print should end, Unix time, 0 = unknown
 int g_then_bed = 0;              // nozzle and bed in a row: the bed waits until the nozzle has been sent
 bool g_touch = true;
 bool g_open = false;
@@ -174,13 +178,118 @@ std::string Temperature(int now, int target) {
     if (now < 0) return "--";
     std::string s = std::to_string(now);
     if (target > 0) s += "/" + std::to_string(target);
-    return s + "°C";
+    return s + "°";
 }
 
-void Fact(int x, const std::string& title, const std::string& value) {
-    lv_obj_t* card = Box(g_body, x, 126, 140, 48, 8, C().card);
-    Text(card, 10, 5, 120, &qd_t12, C().muted, title);
-    Text(card, 10, 22, 120, &qd_t16, C().text, value);
+bool Moving(int now, int target) { return now >= 0 && target > 0 && std::abs(now - target) > 3; }
+
+int TextWidth(const lv_font_t* font, const std::string& text) {
+    lv_point_t size;
+    lv_text_get_size(&size, text.c_str(), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
+
+uint32_t Warm() { return g_night ? 0xFFC83D : 0xA66A00; }
+
+// ---- the printer with the part growing on its bed ------------------------------------------------
+constexpr int kSceneWidth = 152;
+constexpr int kSceneTouchHeight = 186;   // the buttons sit below
+constexpr int kSceneLayers = 30;
+constexpr int kLayerHeight = 4;
+// Half of the width of every layer, bottom first: a vase.
+constexpr uint8_t kVase[kSceneLayers] = {28, 29, 31, 32, 33, 34, 35, 35, 36, 36, 35, 35, 34, 33, 32,
+                                         31, 29, 28, 26, 24, 23, 21, 20, 18, 17, 16, 15, 15, 14, 14};
+
+struct Scene {
+    int bed = 0;          // y of the bed
+    int done = 0;         // layers already printed
+    bool job = false;     // show the rest of the part and put the nozzle on it
+    bool extruding = false;
+    bool hot_nozzle = false, hot_bed = false;
+};
+Scene g_scene;
+
+// One object draws it all: some forty rectangles would be a lot of LVGL objects to rebuild at every change.
+void DrawScene(lv_event_t* e) {
+    lv_area_t box;
+    lv_obj_get_coords(static_cast<lv_obj_t*>(lv_event_get_current_target(e)), &box);
+    lv_layer_t* layer = lv_event_get_layer(e);
+    const Scene& s = g_scene;
+    auto rect = [&](int x, int y, int w, int h, int radius, uint32_t color) {
+        lv_draw_rect_dsc_t dsc;
+        lv_draw_rect_dsc_init(&dsc);
+        dsc.bg_color = lv_color_hex(color);
+        dsc.bg_opa = LV_OPA_COVER;
+        dsc.radius = radius;
+        const lv_area_t area = {box.x1 + x, box.y1 + y, box.x1 + x + w - 1, box.y1 + y + h - 1};
+        lv_draw_rect(layer, &dsc, &area);
+    };
+    const uint32_t metal = g_night ? 0x4B5F5A : 0x8AA39B, body = g_night ? 0xD9E5E1 : 0x24473D;
+    const uint32_t ghost = g_night ? 0x1C3833 : 0xC3DDD6, hot = s.hot_nozzle ? kHot : metal;
+    constexpr int kMid = kSceneWidth / 2;
+
+    rect(10, 14, 5, s.bed - 4, 2, metal);
+    rect(137, 14, 5, s.bed - 4, 2, metal);
+    rect(10, 10, 132, 6, 3, metal);
+    for (int i = 0; i < (s.job ? kSceneLayers : s.done); ++i) {
+        const bool solid = i < s.done;
+        rect(kMid - kVase[i], s.bed - (i + 1) * kLayerHeight, 2 * kVase[i], solid ? kLayerHeight : kLayerHeight - 2, solid ? 2 : 1,
+             solid ? (i % 2 ? 0x17A08F : 0x0E8073) : ghost);
+    }
+    const int ny = s.job ? s.bed - s.done * kLayerHeight : 44;
+    const int nx = s.job ? kMid + kVase[std::min(s.done, kSceneLayers - 1)] - 12 : 112;
+    rect(15, ny - 30, 122, 5, 0, metal);
+    rect(nx - 13, ny - 38, 26, 21, 4, body);
+    rect(nx - 7, ny - 17, 14, 6, 1, hot);
+    rect(nx - 4, ny - 11, 8, 5, 1, hot);
+    rect(nx - 2, ny - 6, 4, 6, 1, s.extruding ? 0xFFC83D : metal);
+    rect(22, s.bed, 108, 6, 2, body);
+    rect(30, s.bed + 6, 92, 3, 1, s.hot_bed ? kHot : metal);
+}
+
+void PaintScene(int done, bool job, bool extruding, bool hot_nozzle, bool hot_bed) {
+    g_scene = {g_touch ? 156 : 196, done, job, extruding, hot_nozzle, hot_bed};
+    lv_obj_t* o = Box(g_body, 0, 0, kSceneWidth, g_touch ? kSceneTouchHeight : DISPLAY_HEIGHT, 0, g_night ? 0x0B1F1C : 0xDDEFEA);
+    lv_obj_add_event_cb(o, DrawScene, LV_EVENT_DRAW_MAIN_END, nullptr);
+}
+
+void NozzleIcon(int x, int y, uint32_t color) {
+    Box(g_body, x + 2, y, 10, 6, 2, color);
+    Box(g_body, x, y + 7, 14, 4, 1, color);
+    Box(g_body, x + 4, y + 11, 6, 3, 1, color);
+    Box(g_body, x + 6, y + 14, 2, 3, 0, color);
+}
+
+void BedIcon(int x, int y, uint32_t color) {
+    for (int i = 0; i < 3; ++i) Box(g_body, x + 2 + i * 5, y + 2, 2, 8, 1, color);
+    Box(g_body, x, y + 12, 16, 3, 1, color);
+}
+
+// "Xong lúc 10:19". The estimate wobbles by some seconds, so the shown time follows only real changes.
+void UpdateFinish(const PrinterData& d) {
+    const time_t now = time(nullptr);
+    if (d.state != PrintState::kPrinting || d.left_s < 0 || now < 1700000000) {
+        g_finish = 0;
+        return;
+    }
+    const time_t finish = now + d.left_s;
+    if (std::llabs(static_cast<long long>(finish) - g_finish) >= 60) g_finish = finish;
+}
+
+std::string FinishText() {
+    if (g_finish == 0) return "";
+    const time_t now = time(nullptr), next = now + 86400, finish = g_finish;
+    struct tm a, b, c;
+    localtime_r(&finish, &a);
+    localtime_r(&now, &b);
+    localtime_r(&next, &c);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "Xong lúc %02d:%02d", a.tm_hour, a.tm_min);
+    std::string s = buf;
+    if (a.tm_yday == b.tm_yday) return s;
+    if (a.tm_yday == c.tm_yday) return s + " mai";
+    snprintf(buf, sizeof(buf), " %d/%d", a.tm_mday, a.tm_mon + 1);
+    return s + buf;
 }
 
 // ---- pages ---------------------------------------------------------------------------------------
@@ -258,57 +367,74 @@ void PaintStatus(const PrinterData& d, const std::string& doing, const std::stri
 
     const bool paused = d.state == PrintState::kPaused;
     const bool active = d.Active();
-    switch (d.state) {
-        case PrintState::kPrinting: Header("Máy in 3D", "Đang in", kGreen); break;
-        case PrintState::kPaused: Header("Máy in 3D", "Tạm dừng", kAmber); break;
-        case PrintState::kComplete: Header("Máy in 3D", "Đã in xong", kGreen); break;
-        case PrintState::kError: Header("Máy in 3D", "Lỗi", C().danger); break;
-        default: Header("Máy in 3D", "Đang rảnh", kGreen); break;
-    }
+    const bool counted = active || d.state == PrintState::kComplete;
+    const bool last_done = d.state == PrintState::kStandby && d.last.result == LastJob::Result::kDone;
+    PaintScene(d.state == PrintState::kComplete || last_done       ? kSceneLayers
+               : active || d.state == PrintState::kError ? std::clamp(d.percent, 0, 100) * kSceneLayers / 100
+                                                         : 0,
+               active || d.state == PrintState::kError, d.state == PrintState::kPrinting, d.nozzle_target > 0, d.bed_target > 0);
+    Text(g_body, 4, g_scene.bed + (g_touch ? 11 : 17), kSceneWidth - 8, &qd_t12, C().muted,
+         counted && d.layer >= 0 && d.layers > 0 ? "Lớp " + std::to_string(d.layer) + "/" + std::to_string(d.layers) : d.host,
+         LV_TEXT_ALIGN_CENTER);
 
-    if (active || d.state == PrintState::kComplete) {
-        Text(g_body, 16, 42, 288, &qd_t16, C().text, d.file);
-        Bar(16, 70, 226, 16, d.percent, paused ? kAmber : kGreen);
-        Text(g_body, 246, 64, 58, &qd_b20, C().text, std::to_string(d.percent) + "%", LV_TEXT_ALIGN_RIGHT);
-        std::string left = !active          ? "Mất " + PrinterModel::Duration(d.total_s)
-                           : d.left_s >= 0 ? "Còn " + PrinterModel::Duration(d.left_s)
-                                           : "Đã in " + PrinterModel::Duration(d.done_s);
-        Text(g_body, 16, 98, 164, &qd_t16, C().muted, left);
-        if (d.layer >= 0 && d.layers > 0) {
-            Text(g_body, 180, 98, 124, &qd_t16, C().muted,
-                 "Lớp " + std::to_string(d.layer) + "/" + std::to_string(d.layers), LV_TEXT_ALIGN_RIGHT);
-        }
+    constexpr int x = kSceneWidth + 12, w = DISPLAY_WIDTH - x - 10;
+    if (counted) {
+        const std::string number = std::to_string(std::clamp(d.percent, 0, 100));
+        const int wide = TextWidth(&qd_n58, number);
+        Text(g_body, x, 10, w, &qd_t16, C().text, d.file);
+        Text(g_body, x - 3, 40, wide + 4, &qd_n58, C().text, number);
+        Text(g_body, x + wide + 2, 59, 24, &qd_b20, C().muted, "%");
+        const std::string left = !active          ? "Đã in xong"
+                                 : d.left_s >= 0 ? "Còn " + PrinterModel::Duration(d.left_s)
+                                                 : "Đã in " + PrinterModel::Duration(d.done_s);
+        const bool big = TextWidth(&qd_b20, left) <= w;
+        Text(g_body, x, big ? 94 : 97, w, big ? &qd_b20 : &qd_t16, C().text, left);
+        Text(g_body, x, 121, w, &qd_t12, paused ? Warm() : C().muted,
+             paused ? "Đang tạm dừng" : !active ? "Mất " + PrinterModel::Duration(d.total_s) : FinishText());
     } else if (d.state == PrintState::kError) {
-        Text(g_body, 16, 46, 288, &qd_t16, C().text, d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')),
-             LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+        Text(g_body, x, 10, w, &qd_b20, C().danger, "Máy in báo lỗi");
+        lv_obj_t* why = Text(g_body, x, 44, w, &qd_t12, C().text,
+                             d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')));
+        lv_obj_set_height(why, 5 * lv_font_get_line_height(&qd_t12));
     } else {
-        Text(g_body, 16, 44, 288, &qd_b20, C().text, "Sẵn sàng in");
-        Text(g_body, 16, 73, 288, &qd_t16, C().muted,
-             d.state == PrintState::kCancelled && !d.file.empty() ? "Đã hủy: " + d.file
-             : LastKnown(d)                                       ? "Gần nhất: " + d.last.file
-                                                                  : d.host);
-        if (d.state == PrintState::kStandby && LastKnown(d)) {
-            const std::string when = PrinterModel::LastWhen(d.last, time(nullptr));
-            Text(g_body, 16, 98, 288, &qd_t12, C().muted, PrinterModel::LastResult(d.last) + (when.empty() ? "" : " " + when));
+        const bool cancelled = d.state == PrintState::kCancelled && !d.file.empty();
+        Text(g_body, x, 10, w, &qd_b20, C().text, "Sẵn sàng in");
+        if (cancelled || LastKnown(d)) {
+            Text(g_body, x, 46, w, &qd_t12, C().muted, cancelled ? "Vừa hủy" : "Bản in gần nhất");
+            Text(g_body, x, 62, w, &qd_t16, C().text, cancelled ? d.file : d.last.file);
+        }
+        if (!cancelled && LastKnown(d)) {
+            Text(g_body, x, 88, w, &qd_t12, C().muted, PrinterModel::LastResult(d.last));
+            Text(g_body, x, 105, w, &qd_t12, C().muted, PrinterModel::LastWhen(d.last, time(nullptr)));
         }
     }
-    Fact(16, "Đầu in", Temperature(d.nozzle, d.nozzle_target));
-    Fact(164, "Bàn in", Temperature(d.bed, d.bed_target));
 
-    if (!doing.empty() || !notice.empty()) {
-        Text(g_body, 16, 200, g_touch ? 184 : 288, &qd_t12, doing.empty() ? C().danger : C().muted,
+    // Side by side when the temperatures are steady, one per line with the target while they move.
+    const bool moving = Moving(d.nozzle, d.nozzle_target) || Moving(d.bed, d.bed_target);
+    const int y = g_touch ? 143 : 150;
+    NozzleIcon(x, y + 3, d.nozzle_target > 0 ? kHot : C().muted);
+    Text(g_body, x + 21, y, moving ? w - 21 : 50, &qd_t16, C().text, Temperature(d.nozzle, moving ? d.nozzle_target : 0));
+    const int bx = moving ? x : x + 74, by = moving ? y + 21 : y;
+    BedIcon(bx, by + 4, d.bed_target > 0 ? kHot : C().muted);
+    Text(g_body, bx + 21, by, moving ? w - 21 : 50, &qd_t16, C().text, Temperature(d.bed, moving ? d.bed_target : 0));
+
+    const bool message = !doing.empty() || !notice.empty();
+    if (g_touch) Box(g_body, 0, kSceneTouchHeight, DISPLAY_WIDTH, DISPLAY_HEIGHT - kSceneTouchHeight, 0, C().bg);
+    if (message) {
+        if (!g_touch) Box(g_body, 0, 198, DISPLAY_WIDTH, 42, 0, C().card);
+        Text(g_body, 16, g_touch ? 196 : 202, g_touch ? 184 : 288, &qd_t12, doing.empty() ? C().danger : C().muted,
              doing.empty() ? notice : doing, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
-        if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
+        if (g_touch) Button(208, 193, 96, 40, "Đóng", kActClose);
     } else if (!g_touch) {
-        Text(g_body, 16, 204, 288, &qd_t12, C().muted, active ? "BOOT: bấm để đóng, giữ 4 giây để dừng khẩn cấp"
-                                                                : "BOOT: bấm để đóng, giữ 2 giây để đổi máy in");
+        Text(g_body, x, 200, w + 8, &qd_t12, C().muted, "BOOT: bấm để đóng");
+        Text(g_body, x, 216, w + 8, &qd_t12, C().muted, active ? "Giữ 4 giây: dừng khẩn" : "Giữ 2 giây: đổi máy in");
     } else if (active) {
-        Button(16, 190, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
-        Button(130, 190, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
-        Button(222, 190, 82, 40, "Đóng", kActClose);
+        Button(16, 193, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
+        Button(130, 193, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
+        Button(222, 193, 82, 40, "Đóng", kActClose);
     } else {
-        Button(16, 190, 184, 40, "Điều khiển", kActControl, Look::kMain);
-        Button(208, 190, 96, 40, "Đóng", kActClose);
+        Button(16, 193, 184, 40, "Điều khiển", kActControl, Look::kMain);
+        Button(208, 193, 96, 40, "Đóng", kActClose);
     }
 }
 
@@ -600,7 +726,7 @@ std::string Key(const PrinterData& d, const std::string& doing, const std::strin
             snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|", (int)d.access, (int)d.conn,
                      (int)d.state, d.percent, (d.left_s + 30) / 60, d.left_s < 0 ? (d.done_s + 30) / 60 : 0, d.layer,
                      d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target);
-            return key + buf + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + doing + "|" + notice;
+            return key + buf + std::to_string(g_finish) + "|" + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + doing + "|" + notice;
     }
 }
 
@@ -708,6 +834,7 @@ void OnTick(lv_timer_t*) {
     const auto doing = link.Doing();
     const auto notice = link.Notice();
     const std::string url = g_page == Page::kPhone ? link.PhoneUrl() : "";
+    UpdateFinish(data);
     const std::string key = Key(data, doing, notice, scan, url);
     // Not while a finger is down: rebuilding would swallow the click.
     if (key == g_key || (Touching() && !g_key.empty())) return;

@@ -331,7 +331,7 @@ std::string Planner::StatusText() {
             first = false;
         }
         if (left < 0) left = 0;
-        snprintf(buf, sizeof(buf), "Hẹn giờ %02d:%02d", (int)(left / 60), (int)(left % 60));
+        snprintf(buf, sizeof(buf), "Còn %02d:%02d", (int)(left / 60), (int)(left % 60));
         return buf;
     }
     struct tm tm_now;
@@ -355,7 +355,7 @@ std::string Planner::StatusText() {
         }
     }
     if (best == 99999) return "";
-    snprintf(buf, sizeof(buf), "Báo thức %02d:%02d", best_h, best_m);
+    snprintf(buf, sizeof(buf), "Báo %02d:%02d", best_h, best_m);
     return buf;
 }
 
