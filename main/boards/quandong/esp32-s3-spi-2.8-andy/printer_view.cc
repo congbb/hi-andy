@@ -233,7 +233,7 @@ void PaintStatus(const PrinterData& d, const std::string& doing, const std::stri
             case PrinterConn::kNotReady:
                 Header("Máy in 3D", "Chưa sẵn sàng", kAmber);
                 Message("Klipper chưa sẵn sàng", (d.message.empty() ? "Kiểm tra trên máy in." : d.message) +
-                                                     (g_touch ? "" : "\nKhi đã an toàn, nói “Khởi động lại máy in”."));
+                                                     (g_touch ? "" : "\nKhi đã an toàn, nói: khởi động lại máy in."));
                 break;
             default:
                 Header("Máy in 3D", "Mất kết nối", C().danger);
