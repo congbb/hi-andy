@@ -265,7 +265,7 @@ void Build() {
     lv_obj_set_style_line_rounded(g_bat_bolt, true, 0);
     lv_obj_set_pos(g_bat_bolt, 7, 0);
     lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-    g_bat_num = Label(g_bat_body, &qd_t12, R_TEXT, "");
+    g_bat_num = Label(g_bat_body, &qd_t12, R_NONE, "");
     lv_obj_align(g_bat_num, LV_ALIGN_CENTER, 0, -1);
     g_bat_nub = Box(g_root, 310, 12, 2, 4, 1, R_MUTED);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
@@ -485,8 +485,7 @@ void UpdateStatus() {
             lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_num, LV_OBJ_FLAG_HIDDEN);
         }
-        // paler under the number, so that it reads well where the colour ends too
-        lv_obj_set_style_bg_opa(g_bat_fill, chg ? LV_OPA_COVER : LV_OPA_40, 0);
+        g_bat_last = -2;   // the fill looks different: draw it again below
     }
     if (pct != g_bat_last) {
         g_bat_last = pct;
@@ -497,12 +496,19 @@ void UpdateStatus() {
             char b[8];
             snprintf(b, sizeof(b), "%d", std::clamp(pct, 0, 100));
             lv_label_set_text(g_bat_num, b);
-            int w = (21 * pct + 50) / 100;
-            if (w < 3) w = 3;
-            lv_obj_set_width(g_bat_fill, w);
             // three colours: green, yellow below 40 %, red at 15 % and under
-            uint32_t col = pct <= 15 ? 0xD64545 : (pct < 40 ? 0xE0A000 : 0x2E9E5B);
-            lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(col), 0);
+            const bool low = pct <= 15, mid = !low && pct < 40;
+            if (chg) {                           // the level as a bar, under the bolt
+                lv_obj_set_pos(g_bat_fill, 1, 1);
+                lv_obj_set_size(g_bat_fill, std::max((21 * pct + 50) / 100, 3), 8);
+                lv_obj_set_style_radius(g_bat_fill, 2, 0);
+            } else {                             // all of it coloured: half empty behind a number looked like a flat cell
+                lv_obj_set_pos(g_bat_fill, -1, -1);
+                lv_obj_set_size(g_bat_fill, 25, 12);
+                lv_obj_set_style_radius(g_bat_fill, 3, 0);
+                lv_obj_set_style_text_color(g_bat_num, lv_color_hex(mid ? 0x2A1C00 : 0xFFFFFF), 0);
+            }
+            lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(low ? 0xD64545 : mid ? 0xE0A000 : chg ? 0x2E9E5B : 0x1F8A4C), 0);
             lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         }
