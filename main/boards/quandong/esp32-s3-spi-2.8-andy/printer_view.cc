@@ -27,7 +27,7 @@ const Palette kNight = {0x120F08, 0x1D1810, 0x4A3E2A, 0xF2EBDD, 0xA89B7C, 0x3A30
 constexpr uint32_t kGreen = 0x2E9E5B;
 constexpr uint32_t kAmber = 0xE08A00;
 
-enum class Page { kStatus, kConfirm, kFind, kType };
+enum class Page { kStatus, kConfirm, kFind, kType, kPhone };
 enum Action {
     kActNone,
     kActClose,
@@ -46,16 +46,22 @@ enum Action {
 
 constexpr uint32_t kTickMs = 200;
 constexpr int kIdleTicks = 60 * 1000 / kTickMs;     // closes by itself after a minute, unless printing
+constexpr int kPhoneIdleTicks = 5 * kIdleTicks;     // time to fetch the phone
+constexpr int kPhoneSavedTicks = 5000 / kTickMs;    // the phone shows the result before its page goes away
 constexpr int kMaxRows = 3;
 
 std::atomic<bool> g_open_req{false};
 std::atomic<bool> g_close_req{false};
+std::atomic<bool> g_phone_req{false};
 std::atomic<bool> g_shown{false};
 bool g_touch = true;
 bool g_open = false;
 bool g_over_talk = false;       // opened by voice: stay on top until that conversation ends
 bool g_night = false;
 int g_idle = 0;
+int g_phone_saved = 0;
+int g_phone_saves = 0;          // SaveCount() when the phone page was opened
+bool g_auto_phone = false;      // no touch and no printer yet: show the QR code right away
 int g_action = kActNone;        // set in LVGL events, handled in the timer (handlers may rebuild the page)
 Page g_page = Page::kStatus;
 std::string g_key;              // what is painted now
@@ -175,7 +181,11 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
         } else {
             Message("Đang kiểm tra kích hoạt", "Cần có Internet để kiểm tra lần đầu.");
         }
-        if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
+        if (g_touch) {
+            Button(208, 190, 96, 40, "Đóng", kActClose);
+        } else {
+            Text(g_body, 16, 204, 288, &qd_t12, C().muted, "BOOT: bấm để đóng");
+        }
         return;
     }
 
@@ -184,7 +194,7 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
             case PrinterConn::kNone:
                 Header("Máy in 3D");
                 Message("Chưa chọn máy in", g_touch ? "Dùng cho máy in Klipper (Moonraker) cùng mạng WiFi với thiết bị."
-                                                     : "Nhập IP máy in ở trang cấu hình WiFi, mục Máy in 3D.");
+                                                     : "Giữ nút BOOT 2 giây rồi dùng điện thoại để tìm máy in.");
                 break;
             case PrinterConn::kConnecting:
                 Header("Máy in 3D", "Đang kết nối", kAmber);
@@ -203,7 +213,9 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
                 Message("Không thấy máy in", d.host + "\nMáy có thể đang tắt hoặc khác mạng WiFi.");
                 break;
         }
-        if (g_touch) {
+        if (!g_touch) {
+            Text(g_body, 16, 204, 288, &qd_t12, C().muted, "BOOT: bấm để đóng, giữ 2 giây để chọn máy in");
+        } else {
             Button(16, 190, 184, 40, d.conn == PrinterConn::kNone ? "Tìm máy in" : "Đổi máy in", kActFind,
                    d.conn == PrinterConn::kNone ? Look::kMain : Look::kPlain);
             Button(208, 190, 96, 40, "Đóng", kActClose);
@@ -253,7 +265,7 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
              text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
         if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
     } else if (!g_touch) {
-        Text(g_body, 16, 204, 288, &qd_t12, C().muted, "Bấm BOOT để đóng");
+        Text(g_body, 16, 204, 288, &qd_t12, C().muted, "BOOT: bấm để đóng, giữ 2 giây để đổi máy in");
     } else if (active) {
         Button(16, 190, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
         Button(130, 190, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
@@ -324,9 +336,44 @@ void PaintType() {
     Button(220, 192, 88, 40, "Quay lại", kActBack);
 }
 
+void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::string& url) {
+    Header("Chọn máy in");
+    if (url.empty()) {
+        Text(g_body, 16, 60, 288, &qd_t16, C().muted,
+             PrinterLink::NetworkPrefix().empty() ? "Chưa có WiFi. Có thể nhập IP máy in ở trang cấu hình WiFi."
+                                                  : "Đang mở trang cho điện thoại...",
+             LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    } else {
+        // Dark on white with a quiet zone, in both themes: phones read that best.
+        lv_obj_t* paper = Box(g_body, 164, 42, 144, 144, 8, 0xFFFFFF);
+        lv_obj_t* qr = lv_qrcode_create(paper);
+        lv_qrcode_set_size(qr, 124);
+        lv_qrcode_set_dark_color(qr, lv_color_black());
+        lv_qrcode_set_light_color(qr, lv_color_white());
+        lv_qrcode_update(qr, url.data(), url.size());
+        lv_obj_center(qr);
+        if (g_phone_saved) {
+            Text(g_body, 16, 46, 140, &qd_b20, kGreen, "Đã lưu");
+            Text(g_body, 16, 74, 140, &qd_t16, C().text, d.host, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+        } else {
+            Text(g_body, 16, 44, 142, &qd_t16, C().text, "Dùng điện thoại cùng WiFi quét mã", LV_TEXT_ALIGN_LEFT,
+                 LV_LABEL_LONG_WRAP);
+            Text(g_body, 16, 116, 142, &qd_t12, C().muted,
+                 scan.running ? "Đang tìm máy in " + std::to_string(scan.percent / 10 * 10) + "%"
+                              : "Tìm thấy " + std::to_string(scan.found.size()) + " máy in");
+        }
+        Text(g_body, 16, 142, 142, &qd_t12, C().muted, "Hoặc mở Chrome, gõ:");
+    }
+    if (!url.empty()) {
+        Text(g_body, 16, 190, 288, &qd_b20, C().text, url.substr(7));
+    }
+    Text(g_body, 16, 218, 288, &qd_t12, C().muted, "BOOT: bấm để đóng");
+}
+
 // ---- behaviour -----------------------------------------------------------------------------------
 void GoTo(Page page) {
     if (g_page == Page::kFind && page != Page::kFind) PrinterLink::GetInstance().StopScan();
+    if (g_page == Page::kPhone && page != Page::kPhone) PrinterLink::GetInstance().ClosePhonePage();
     g_page = page;
     g_key.clear();
 }
@@ -342,10 +389,22 @@ void DoOpen() {
     g_open = true;
     g_idle = 0;
     g_over_talk = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+    g_auto_phone = !g_touch;
     GoTo(Page::kStatus);
     auto& link = PrinterLink::GetInstance();
     link.SetWatching(true);
     link.DismissFinished();
+}
+
+void DoPhone() {
+    auto& link = PrinterLink::GetInstance();
+    const auto data = link.Get();
+    if (!g_open || g_page == Page::kPhone || data.access != PrinterAccess::kAllowed) return;
+    g_phone_saves = link.SaveCount();
+    g_phone_saved = 0;
+    g_idle = 0;
+    GoTo(Page::kPhone);
+    link.OpenPhonePage();
 }
 
 void Handle(int action) {
@@ -403,12 +462,15 @@ void Handle(int action) {
 
 // Everything that is drawn, as text: the page is rebuilt only when it changes.
 std::string Key(const PrinterData& d, PrinterLink::Command pending, const std::string& notice,
-                const PrinterLink::Scan& scan) {
+                const PrinterLink::Scan& scan, const std::string& url) {
     char buf[200];
     std::string key = std::to_string(static_cast<int>(g_page)) + (g_night ? "n" : "d");
     switch (g_page) {
         case Page::kFind:
             return key + std::to_string(scan.percent) + (scan.running ? "r" : "s") + std::to_string(scan.found.size());
+        case Page::kPhone:
+            return key + url + "|" + std::to_string(scan.percent / 10) + (scan.running ? "r" : "s") +
+                   std::to_string(scan.found.size()) + "|" + (g_phone_saved ? d.host : "");
         case Page::kType:
             return key + g_input + "|" + g_type_error;
         default:
@@ -454,6 +516,7 @@ void Show(bool show) {
 void OnTick(lv_timer_t*) {
     if (g_open_req.exchange(false)) DoOpen();
     if (g_close_req.exchange(false)) DoClose();
+    if (g_phone_req.exchange(false)) DoPhone();
     if (const int action = g_action; action != kActNone) {
         g_action = kActNone;
         if (g_open) Handle(action);
@@ -471,11 +534,21 @@ void OnTick(lv_timer_t*) {
 
     auto& link = PrinterLink::GetInstance();
     const auto data = link.Get();
-    const auto scan = g_page == Page::kFind ? link.GetScan() : PrinterLink::Scan();
+    if (g_auto_phone && data.access != PrinterAccess::kUnknown) {
+        g_auto_phone = false;
+        if (data.conn == PrinterConn::kNone) DoPhone();
+    }
+    if (g_page == Page::kPhone) {
+        if (!g_phone_saved && link.SaveCount() != g_phone_saves && data.conn != PrinterConn::kConnecting) {
+            g_phone_saved = 1;
+        }
+        if (g_phone_saved && ++g_phone_saved > kPhoneSavedTicks) GoTo(Page::kStatus);
+    }
+    const auto scan = g_page == Page::kFind || g_page == Page::kPhone ? link.GetScan() : PrinterLink::Scan();
     if (g_page == Page::kConfirm && !data.Active()) GoTo(Page::kStatus);   // it ended while we were asking
 
-    if (Touching() || scan.running) g_idle = 0;
-    if (++g_idle > kIdleTicks) {
+    if (Touching() || (scan.running && g_page == Page::kFind)) g_idle = 0;
+    if (++g_idle > (g_page == Page::kPhone ? kPhoneIdleTicks : kIdleTicks)) {
         if (g_page == Page::kStatus && data.Active()) {
             g_idle = 0;
         } else if (g_page == Page::kConfirm) {
@@ -491,7 +564,8 @@ void OnTick(lv_timer_t*) {
     g_night = Night();
     const auto pending = link.Pending();
     const auto notice = link.Notice();
-    const std::string key = Key(data, pending, notice, scan);
+    const std::string url = g_page == Page::kPhone ? link.PhoneUrl() : "";
+    const std::string key = Key(data, pending, notice, scan, url);
     // Not while a finger is down: rebuilding would swallow the click.
     if (key == g_key || (Touching() && !g_key.empty())) return;
     g_key = key;
@@ -502,6 +576,7 @@ void OnTick(lv_timer_t*) {
         case Page::kConfirm: PaintConfirm(data); break;
         case Page::kFind: PaintFind(scan); break;
         case Page::kType: PaintType(); break;
+        case Page::kPhone: PaintPhone(data, scan, url); break;
     }
 }
 
@@ -521,6 +596,12 @@ void Close() { g_close_req = true; }
 bool HandleBoot() {
     if (!g_shown.load() || g_touch) return false;
     g_close_req = true;
+    return true;
+}
+
+bool HandleBootLong() {
+    if (!g_shown.load() || g_touch) return false;
+    g_phone_req = true;
     return true;
 }
 

@@ -9,7 +9,10 @@ namespace PrinterView {
 void Init(bool has_touch);   // with the LVGL lock held, after the display exists
 void Open();                 // any task
 void Close();                // any task
-bool HandleBoot();           // BOOT click on a board without touch closes the page; true when used
+// Boards without touch: BOOT click closes the page, BOOT held opens the QR code to choose a printer with a
+// phone. Both return true when the page used the button.
+bool HandleBoot();
+bool HandleBootLong();
 
 }  // namespace PrinterView
 

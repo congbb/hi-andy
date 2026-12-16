@@ -7,6 +7,7 @@
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <esp_netif.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include <fcntl.h>
 #include <freertos/FreeRTOS.h>
@@ -21,6 +22,7 @@
 #include "media_player.h"
 #include "planner.h"
 #include "printer_view.h"
+#include "printer_web.h"
 #include "settings.h"
 
 #define TAG "PrinterLink"
@@ -119,6 +121,7 @@ bool PrinterLink::SaveHost(const std::string& text) {
         ring_wanted_ = false;
         poll_now_ = true;
     }
+    ++saves_;
     if (!host.empty()) Application::GetInstance().Schedule([]() { RegisterMcpTools(); });
     return true;
 }
@@ -189,6 +192,26 @@ PrinterLink::Scan PrinterLink::GetScan() {
     return scan_;
 }
 
+void PrinterLink::OpenPhonePage() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        phone_wanted_ = true;
+    }
+    StartScan();
+}
+
+void PrinterLink::ClosePhonePage() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    phone_wanted_ = false;
+    phone_url_.clear();
+    scan_stop_ = true;
+}
+
+std::string PrinterLink::PhoneUrl() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return phone_url_;
+}
+
 void PrinterLink::SetWatching(bool watching) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (watching && !watching_) poll_now_ = true;
@@ -234,6 +257,7 @@ void PrinterLink::Run() {
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(200));
         Announce();
+        UpdatePhonePage();
 
         std::string host;
         Command command;
@@ -292,6 +316,31 @@ int PrinterLink::Fetch(const char* method, const std::string& url, int timeout_m
     }
     http->Close();
     return status ? *status : 0;
+}
+
+void PrinterLink::UpdatePhonePage() {
+    bool wanted;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        wanted = phone_wanted_;
+    }
+    if (wanted == phone_running_) return;
+    if (!wanted) {
+        PrinterWeb::Stop();
+        phone_running_ = false;
+        return;
+    }
+    esp_netif_ip_info_t ip;
+    if (!NetworkUsable() || !StationIp(&ip)) return;
+    const std::string code = std::to_string(1000 + esp_random() % 9000);
+    if (!PrinterWeb::Start(code)) return;
+    phone_running_ = true;
+    char url[40];
+    snprintf(url, sizeof(url), "http://%d.%d.%d.%d/%s", esp_ip4_addr1_16(&ip.ip), esp_ip4_addr2_16(&ip.ip),
+             esp_ip4_addr3_16(&ip.ip), esp_ip4_addr4_16(&ip.ip), code.c_str());
+    ESP_LOGI(TAG, "Phone page ready");
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (phone_wanted_) phone_url_ = url;
 }
 
 // Asks the relay whether the owner has activated this board. Only the board's id is sent, never anything

@@ -314,6 +314,7 @@ private:
         // Hold BOOT for 2 s on the home screen: opens the server page (needed on the no-touch board).
         boot_button_.OnLongPress([this]() {
             if (WakeScreen()) return;
+            if (PrinterView::HandleBootLong()) return;
             IdleScreen::HandleBootLong();
         });
         // 与 bread-compact-wifi 一致：启动期间按下 BOOT 进入配网，否则切换对话状态

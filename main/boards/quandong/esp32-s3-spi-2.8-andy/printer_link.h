@@ -1,6 +1,7 @@
 #ifndef _PRINTER_LINK_H_
 #define _PRINTER_LINK_H_
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -33,6 +34,7 @@ public:
 
     PrinterData Get();
     bool Configured();
+    int SaveCount() const { return saves_; }     // goes up each time a printer is chosen
     bool SaveHost(const std::string& text);      // "" forgets the printer; false = not a LAN address
     static std::string DeviceId();               // Wi-Fi MAC, the id used for activation
     static std::string NetworkPrefix();          // "192.168.1." of the current Wi-Fi, "" when offline
@@ -46,6 +48,11 @@ public:
     void StopScan();
     Scan GetScan();
 
+    // Web page to choose the printer from a phone (boards without touch), also searches the network.
+    void OpenPhonePage();
+    void ClosePhonePage();
+    std::string PhoneUrl();                      // "http://192.168.1.50/4821", "" = not ready yet
+
     void SetWatching(bool watching);             // the printer page is open: ask more often
     std::string HomeLine(int* percent);          // text for the home screen, "" = nothing to show
     void DismissFinished();
@@ -57,6 +64,7 @@ private:
     static void TaskEntry(void* arg);
     void Run();
     void CheckAccess();
+    void UpdatePhonePage();
     void Poll(const std::string& host);
     void Send(const std::string& host, Command command);
     void RunScan();
@@ -64,6 +72,7 @@ private:
     void SetNotice(const std::string& text);
     void Announce();
 
+    std::atomic<int> saves_{0};
     std::mutex mutex_;
     PrinterData data_;
     std::string host_;
@@ -75,11 +84,14 @@ private:
     Scan scan_;
     bool scan_request_ = false;
     bool scan_stop_ = false;
+    bool phone_wanted_ = false;
+    std::string phone_url_;
     bool watching_ = false;
     bool poll_now_ = false;
     bool started_ = false;
 
     // only used by the task
+    bool phone_running_ = false;
     int64_t next_access_ = 0;
     int access_tries_ = 0;
     std::string estimated_for_;
