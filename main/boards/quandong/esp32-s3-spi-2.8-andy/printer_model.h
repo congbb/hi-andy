@@ -3,6 +3,7 @@
 
 #include <ctime>
 #include <string>
+#include <vector>
 
 // What the Quandong board knows about the Klipper printer. No ESP-IDF here, so it can be tested on a PC.
 enum class PrinterConn {
@@ -26,6 +27,14 @@ struct LastJob {
     std::string file;       // for people
     int total_s = 0;
     long long ended = 0;    // Unix time, 0 = unknown
+    std::string path;       // as Moonraker names it
+    bool exists = false;    // the file is still on the printer
+};
+
+// From the printer's own configuration, 0 = not read yet.
+struct PrinterLimits {
+    int nozzle = 0;
+    int bed = 0;
 };
 
 struct PrinterData {
@@ -43,6 +52,10 @@ struct PrinterData {
     int layer = -1, layers = -1;
     int nozzle = -1, nozzle_target = 0;   // -1 = no reading
     int bed = -1, bed_target = 0;
+    int fan = -1, speed = 100, flow = 100;   // percent
+    std::string homed;                       // axes with a known position, "xyz"
+    double pos[3] = {0, 0, 0}, low[3] = {0, 0, 0}, high[3] = {0, 0, 0};
+    PrinterLimits limits;
     LastJob last;
     bool Active() const {
         return access == PrinterAccess::kAllowed && conn == PrinterConn::kOnline && (state == PrintState::kPrinting || state == PrintState::kPaused);
@@ -60,6 +73,16 @@ bool IsMoonraker(const std::string& json);         // /server/info reply
 std::string ParseHostname(const std::string& json);   // /printer/info -> "biqu01", "" = unknown
 
 PrinterAccess ParseAccess(const std::string& json);   // relay /device/status, kUnknown = not a valid reply
+
+PrinterLimits ParseLimits(const std::string& json);       // /printer/objects/query?configfile=settings
+std::string ParseFiles(const std::string& json);          // /server/files/list -> paths, newest first, one per line
+std::vector<std::string> FindFiles(const std::string& files, const std::string& spoken, size_t max);
+std::string ParseError(const std::string& json);          // Klipper's reason, in Vietnamese when known
+std::string Fold(const std::string& text);                // "Hộp Bút_2" -> "hopbut2", to compare spoken names
+
+// One setting or movement as G-code. what: nozzle, bed, fan, speed, flow, move_x, move_y, move_z, extrude.
+// Returns "" when script and doing are filled in, or why the printer must not do it.
+std::string BuildSet(const PrinterData& d, const std::string& what, int value, std::string* script, std::string* doing);
 
 std::string FileName(const std::string& path);
 std::string Duration(int seconds);                 // "1 giờ 10 phút"

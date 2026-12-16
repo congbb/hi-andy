@@ -14,6 +14,10 @@ void Close();                // any task
 bool HandleBoot();
 bool HandleBootLong();
 
+// BOOT held while a print runs, on every screen and every board: holding it 2 s longer stops the printer at
+// once, letting go does nothing. Returns true when a print is running.
+bool HandleEmergency();
+
 }  // namespace PrinterView
 
 #endif  // _PRINTER_VIEW_H_

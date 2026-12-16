@@ -313,7 +313,9 @@ private:
     void InitializeButtons() {
         // Hold BOOT for 2 s on the home screen: opens the server page (needed on the no-touch board).
         boot_button_.OnLongPress([this]() {
-            if (WakeScreen()) return;
+            const bool woke = WakeScreen();
+            if (PrinterView::HandleEmergency()) return;   // also when the screen was dark
+            if (woke) return;
             if (PrinterView::HandleBootLong()) return;
             IdleScreen::HandleBootLong();
         });

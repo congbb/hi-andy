@@ -37,13 +37,15 @@ constexpr int64_t kAccessEvery = 6LL * 3600 * kSecond;        // activated: look
 constexpr int64_t kAccessRetry = 10LL * 60 * kSecond;         // not activated, or the relay did not answer
 constexpr int64_t kAccessRetryWatching = 15 * kSecond;        // the page is open: the user may have just paid
 constexpr char kAccessKey[] = "vip";                          // last answer, so the page works while the relay is down
+constexpr int64_t kFilesEvery = 10LL * 60 * kSecond;
 constexpr int kOfflineAfter = 2;                 // one lost reply is not "offline"
 constexpr int kScanBatch = 4;                    // lwIP has few sockets and the assistant needs some
 constexpr int kScanWaitMs = 400;
 
 const char* const kStatusPath =
     "/printer/objects/query?print_stats&virtual_sdcard=progress&display_status=progress"
-    "&extruder=temperature,target&heater_bed=temperature,target&webhooks";
+    "&extruder=temperature,target&heater_bed=temperature,target&fan=speed&gcode_move=speed_factor,extrude_factor"
+    "&toolhead=homed_axes,position,axis_minimum,axis_maximum&webhooks";
 
 bool StationIp(esp_netif_ip_info_t* ip) {
     esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
@@ -115,7 +117,8 @@ bool PrinterLink::SaveHost(const std::string& text) {
         data_.access = access;
         data_.host = host;
         data_.conn = host.empty() ? PrinterConn::kNone : PrinterConn::kConnecting;
-        queued_ = pending_ = Command::kNone;
+        queued_ = pending_ = Order();
+        files_.clear();
         notice_.clear();
         finished_title_.clear();
         ring_wanted_ = false;
@@ -143,23 +146,117 @@ std::string PrinterLink::NetworkPrefix() {
     return buf;
 }
 
-std::string PrinterLink::Request(Command command) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (data_.access != PrinterAccess::kAllowed || data_.conn != PrinterConn::kOnline) {
+std::string PrinterLink::Check(Command command) {
+    const bool halted = command == Command::kRestart && data_.conn == PrinterConn::kNotReady;
+    if (data_.access != PrinterAccess::kAllowed || (data_.conn != PrinterConn::kOnline && !halted)) {
         return PrinterModel::Sentence(data_, time(nullptr));
     }
-    if (queued_ != Command::kNone || pending_ != Command::kNone) return "Máy in đang thực hiện lệnh trước.";
+    if (queued_.command != Command::kNone || pending_.command != Command::kNone) return "Máy in đang thực hiện lệnh trước.";
     if (command == Command::kPause && data_.state != PrintState::kPrinting) return "Không có bản in nào đang chạy.";
     if (command == Command::kResume && data_.state != PrintState::kPaused) return "Không có bản in nào đang tạm dừng.";
     if (command == Command::kCancel && !data_.Active()) return "Không có bản in nào để hủy.";
-    queued_ = command;
-    notice_.clear();
+    if (data_.Active() && (command == Command::kHome || command == Command::kMotorsOff || command == Command::kCooldown ||
+                           command == Command::kRestart || command == Command::kStart)) {
+        return "Máy in đang có bản in, không làm việc này được. Muốn làm thì hủy bản in trước.";
+    }
     return "";
 }
 
-PrinterLink::Command PrinterLink::Pending() {
+void PrinterLink::Queue(Order order) {
+    queued_ = std::move(order);
+    notice_.clear();
+}
+
+std::string PrinterLink::Request(Command command) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return queued_ != Command::kNone ? queued_ : pending_;
+    if (const std::string why = Check(command); !why.empty()) return why;
+    const std::string script = "/printer/gcode/script?script=";
+    switch (command) {
+        case Command::kPause: Queue({command, "/printer/print/pause", "Đang tạm dừng..."}); break;
+        case Command::kResume: Queue({command, "/printer/print/resume", "Đang in tiếp..."}); break;
+        case Command::kCancel: Queue({command, "/printer/print/cancel", "Đang hủy bản in..."}); break;
+        case Command::kHome: Queue({command, script + "G28", "Đang đưa máy in về gốc"}); break;
+        case Command::kMotorsOff: Queue({command, script + "M84", "Đang tắt động cơ"}); break;
+        case Command::kCooldown: Queue({command, script + "TURN_OFF_HEATERS", "Đang tắt nhiệt đầu in và bàn in"}); break;
+        case Command::kRestart: Queue({command, "/printer/firmware_restart", "Đang khởi động lại máy in"}); break;
+        default: return "Không có lệnh này.";
+    }
+    return "";
+}
+
+std::string PrinterLink::Set(const std::string& what, int value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (const std::string why = Check(Command::kSet); !why.empty()) return why;
+    std::string script, doing;
+    if (const std::string why = PrinterModel::BuildSet(data_, what, value, &script, &doing); !why.empty()) return why;
+    Queue({Command::kSet, "/printer/gcode/script?script=" + PrinterModel::UrlEncode(script), doing,
+           script.find("SAVE_GCODE_STATE") != std::string::npos});
+    return "";
+}
+
+std::string PrinterLink::Print(const std::string& path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (const std::string why = Check(Command::kStart); !why.empty()) return why;
+    Queue({Command::kStart, "/printer/print/start?filename=" + PrinterModel::UrlEncode(path),
+           "Đang bắt đầu in " + PrinterModel::FileName(path)});
+    return "";
+}
+
+std::vector<std::string> PrinterLink::Find(const std::string& spoken, size_t max) {
+    std::string files;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        files_wanted_ = true;   // the next question sees files that were added meanwhile
+        files = files_;
+    }
+    return PrinterModel::FindFiles(files, spoken, max);
+}
+
+std::string PrinterLink::Doing() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return "Đang dừng khẩn cấp...";
+    return queued_.command != Command::kNone ? queued_.doing : pending_.doing;
+}
+
+// In a task of its own: the printer task may be waiting up to 8 s for another answer.
+void PrinterLink::EmergencyStop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || host_.empty() || data_.access != PrinterAccess::kAllowed) return;
+        stopping_ = true;
+        queued_ = pending_ = Order();
+        notice_.clear();
+    }
+    const auto entry = [](void* arg) {
+        static_cast<PrinterLink*>(arg)->RunEmergencyStop();
+        vTaskDelete(nullptr);
+    };
+    if (xTaskCreate(entry, "printer_stop", 8192, this, 6, nullptr) != pdPASS) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = false;
+        alert_title_ = "CHƯA DỪNG ĐƯỢC";
+        alert_text_ = "Tắt nguồn máy in ngay";
+    }
+}
+
+void PrinterLink::RunEmergencyStop() {
+    std::string host;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        host = host_;
+    }
+    int status = 0;
+    for (int i = 0; i < 3 && status != 200; i++) {
+        status = Fetch("POST", PrinterAddress::BaseUrl(host) + "/printer/emergency_stop", 3000, 0, nullptr);
+        ESP_LOGW(TAG, "Emergency stop -> %d", status);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopping_ = false;
+    alert_title_ = status == 200 ? "Đã dừng khẩn cấp" : "CHƯA DỪNG ĐƯỢC";
+    alert_text_ = status == 200 ? "Máy in đã ngắt nhiệt và động cơ" : "Tắt nguồn máy in ngay";
+    notice_ = alert_title_ + ". " + alert_text_;   // on the screen at once, the sound follows
+    notice_until_ = esp_timer_get_time() + 10 * kSecond;
+    poll_now_ = true;
 }
 
 std::string PrinterLink::Notice() {
@@ -260,18 +357,18 @@ void PrinterLink::Run() {
         UpdatePhonePage();
 
         std::string host;
-        Command command;
+        Order order;
         bool scan, poll_now;
         int64_t interval;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             host = host_;
-            command = queued_;
+            order = queued_;
             scan = scan_request_;
             scan_request_ = false;
             poll_now = poll_now_;
             poll_now_ = false;
-            interval = watching_ || pending_ != Command::kNone ? kPollWatching
+            interval = watching_ || pending_.command != Command::kNone ? kPollWatching
                        : data_.Active()                        ? kPollPrinting
                                                                : kPollIdle;
         }
@@ -282,8 +379,8 @@ void PrinterLink::Run() {
         if (!NetworkUsable()) continue;
         CheckAccess();
         if (host.empty() || Get().access != PrinterAccess::kAllowed) continue;
-        if (command != Command::kNone) {
-            Send(host, command);
+        if (order.command != Command::kNone) {
+            Send(host, order);
             poll_now = true;
         }
         const int64_t now = esp_timer_get_time();
@@ -291,6 +388,7 @@ void PrinterLink::Run() {
             Poll(host);
             last_poll = esp_timer_get_time();
             next_poll = last_poll + interval;
+            ReadLists(host);
         }
     }
 }
@@ -447,44 +545,103 @@ void PrinterLink::Poll(const std::string& host) {
         }
         if (next.Active()) finished_title_.clear();
         next.last = have_last ? last : data_.last;
+        next.limits = data_.limits;
         data_ = next;
     }
 
-    if (pending_ != Command::kNone) {
+    if (const Command sent = pending_.command; sent != Command::kNone) {
         const bool done = data_.conn == PrinterConn::kOnline &&
-                          ((pending_ == Command::kPause && data_.state != PrintState::kPrinting) ||
-                           (pending_ == Command::kResume && data_.state != PrintState::kPaused) ||
-                           (pending_ == Command::kCancel && !data_.Active()));
+                          ((sent == Command::kPause && data_.state != PrintState::kPrinting) ||
+                           (sent == Command::kResume && data_.state != PrintState::kPaused) ||
+                           (sent == Command::kCancel && !data_.Active()) || (sent == Command::kStart && data_.Active()));
         if (done) {
-            pending_ = Command::kNone;
+            pending_ = Order();
         } else if (esp_timer_get_time() > pending_until_) {
-            pending_ = Command::kNone;
+            pending_ = Order();
             notice_ = "Máy in chưa xác nhận lệnh, hãy kiểm tra máy";
             notice_until_ = esp_timer_get_time() + 6 * kSecond;
         }
     }
 }
 
-void PrinterLink::Send(const std::string& host, Command command) {
-    const char* path = command == Command::kPause    ? "/printer/print/pause"
-                       : command == Command::kResume ? "/printer/print/resume"
-                                                     : "/printer/print/cancel";
+// What the printer allows and which files it has. Read when it comes back and now and then.
+void PrinterLink::ReadLists(const std::string& host) {
+    const std::string base = PrinterAddress::BaseUrl(host);
+    bool online, wanted;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        queued_ = Command::kNone;
-        pending_ = command;
+        if (host != host_) return;
+        online = data_.conn == PrinterConn::kOnline;
+        wanted = files_wanted_;
+        files_wanted_ = false;
+        if (online && data_.limits.nozzle == 0 && esp_timer_get_time() > next_limits_) limits_due_ = true;
+        if (files_.empty() && esp_timer_get_time() + kFilesEvery - next_files_ > 30 * kSecond) files_due_ = true;
+    }
+    if (!online) {
+        limits_due_ = files_due_ = true;   // it may have been set up differently meanwhile
+        return;
+    }
+    if (limits_due_) {
+        std::string body;
+        const int code = Fetch("GET", base + "/printer/objects/query?configfile=settings", 8000, 400 * 1024, &body);
+        if (code != 0) limits_due_ = false;
+        next_limits_ = esp_timer_get_time() + 60 * kSecond;
+        if (code == 200) {
+            const auto limits = PrinterModel::ParseLimits(body);
+            ESP_LOGI(TAG, "Limits: nozzle %d, bed %d", limits.nozzle, limits.bed);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (host == host_) data_.limits = limits;
+        }
+    }
+    if (files_due_ || wanted || esp_timer_get_time() > next_files_) {
+        std::string body;
+        const int code = Fetch("GET", base + "/server/files/list?root=gcodes", 8000, 512 * 1024, &body);
+        next_files_ = esp_timer_get_time() + kFilesEvery;
+        files_due_ = false;
+        if (code == 200) {
+            std::string files = PrinterModel::ParseFiles(body);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (host == host_) files_ = std::move(files);
+        }
+    }
+}
+
+void PrinterLink::Send(const std::string& host, const Order& order) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (queued_.command == Command::kNone) return;   // an emergency stop came first
+        queued_ = Order();
+        pending_ = order;
         pending_until_ = esp_timer_get_time() + kCommandWait;
     }
     // Moonraker answers only when the macro has finished. No answer in time is not a failure: Poll() looks at
     // what the printer really does.
-    const int status = Fetch("POST", PrinterAddress::BaseUrl(host) + path, 8000, 0, nullptr);
-    ESP_LOGI(TAG, "POST %s -> %d", path, status);
+    const std::string base = PrinterAddress::BaseUrl(host);
+    std::string body;
+    const int status = Fetch("POST", base + order.path, 8000, 2048, &body);
+    ESP_LOGI(TAG, "POST %s -> %d", order.path.substr(0, order.path.find('?')).c_str(), status);
+    const bool watched = order.command == Command::kPause || order.command == Command::kResume ||
+                         order.command == Command::kCancel || order.command == Command::kStart;
+    if (status >= 400 && order.undo) {
+        Fetch("POST", base + "/printer/gcode/script?script=RESTORE_GCODE_STATE%20NAME%3Dbonbox", 5000, 0, nullptr);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pending_.command != order.command) return;   // an emergency stop took over
     if (status >= 400) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            pending_ = Command::kNone;
+        pending_ = Order();
+        const std::string reason = PrinterModel::ParseError(body);
+        notice_ = status == 401 || status == 403 ? "Máy in không cho phép thiết bị này"
+                  : reason.empty()               ? "Máy in từ chối lệnh"
+                                                 : reason;
+        notice_until_ = esp_timer_get_time() + 8 * kSecond;
+        alert_title_ = "Máy in từ chối lệnh";
+        alert_text_ = notice_;
+    } else if (!watched) {
+        pending_ = Order();   // nothing to wait for: temperatures and positions show on the next poll
+        if (status == 0 && order.command == Command::kSet) {
+            notice_ = "Máy in chưa trả lời, hãy kiểm tra máy";
+            notice_until_ = esp_timer_get_time() + 6 * kSecond;
         }
-        SetNotice(status == 401 || status == 403 ? "Máy in không cho phép thiết bị này" : "Máy in từ chối lệnh");
     }
 }
 
@@ -494,8 +651,13 @@ void PrinterLink::Announce() {
     std::string title, file;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!ring_wanted_) return;
+        if (!ring_wanted_ && alert_title_.empty()) return;
         if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle || Planner::GetInstance().Ringing()) return;
+        if (!alert_title_.empty()) {
+            Planner::GetInstance().RingFor(alert_title_, alert_text_, 4);
+            alert_title_.clear();
+            return;
+        }
         ring_wanted_ = false;
         title = finished_title_;
         file = finished_file_;
@@ -609,6 +771,22 @@ void PrinterLink::RunScan() {
 
 // ---- voice ---------------------------------------------------------------------------------------
 
+// Starting a print and cancelling one need a second "yes". The model may claim it already asked, so the first
+// call never does anything, and the second one must come later than the model alone could send it.
+static std::string AskFirst(const std::string& key, bool confirmed, const std::string& question) {
+    static std::string asked;
+    static int64_t asked_at = 0;
+    const int64_t now = esp_timer_get_time();
+    if (confirmed && asked == key && now - asked_at > 3 * kSecond && now - asked_at < 120 * kSecond) {
+        asked.clear();
+        return "";
+    }
+    asked = key;
+    asked_at = now;
+    return "CHƯA thực hiện. Hãy hỏi người dùng: " + question +
+           " Chỉ khi người dùng trả lời đồng ý mới gọi lại công cụ này với confirmed=true.";
+}
+
 void PrinterLink::RegisterMcpTools() {
     auto& mcp = McpServer::GetInstance();
     mcp.AddTool(
@@ -621,19 +799,97 @@ void PrinterLink::RegisterMcpTools() {
         [](const PropertyList&) -> ToolResult { return PrinterModel::Sentence(GetInstance().Get(), time(nullptr)); });
     mcp.AddTool(
         "self.printer.control",
-        "Pause or resume the 3D print. Only when the user clearly asks, e.g. 'tam dung in', 'in tiep di'. action is "
-        "pause or resume. Cancelling a print is only possible on the screen.",
-        PropertyList({Property("action", kPropertyTypeString)}), [](const PropertyList& p) -> ToolResult {
+        "Control the 3D printer. action: pause ('tam dung in'), resume ('in tiep'), cancel ('huy in'), home ('ve goc'), "
+        "cooldown ('tat nhiet', turns off nozzle and bed), motors_off ('tat dong co'), restart ('khoi dong lai may in', "
+        "also after an emergency stop), emergency_stop ('dung khan cap', at once, never ask back). Tell the user the "
+        "result in one short sentence.",
+        PropertyList({Property("action", kPropertyTypeString), Property("confirmed", kPropertyTypeBoolean, false)}),
+        [](const PropertyList& p) -> ToolResult {
+            auto& link = GetInstance();
             const auto action = p["action"].value<std::string>();
-            if (action != "pause" && action != "resume") {
-                return std::unexpected(std::string("action must be pause or resume"));
+            if (action == "emergency_stop") {
+                if (link.Get().access != PrinterAccess::kAllowed) return PrinterModel::Sentence(link.Get(), time(nullptr));
+                link.EmergencyStop();
+                PrinterView::Open();
+                return std::string("Đang gửi lệnh dừng khẩn cấp, kết quả hiện trên màn hình. Nhắc người dùng nhìn máy in.");
             }
-            const bool pause = action == "pause";
-            const std::string why = GetInstance().Request(pause ? Command::kPause : Command::kResume);
-            if (!why.empty()) return "Chưa gửi lệnh: " + why;
+            const Command command = action == "pause"        ? Command::kPause
+                                    : action == "resume"     ? Command::kResume
+                                    : action == "cancel"     ? Command::kCancel
+                                    : action == "home"       ? Command::kHome
+                                    : action == "cooldown"   ? Command::kCooldown
+                                    : action == "motors_off" ? Command::kMotorsOff
+                                    : action == "restart"    ? Command::kRestart
+                                                             : Command::kNone;
+            if (command == Command::kNone) return std::unexpected("unknown action: " + action);
+            if (command == Command::kCancel && link.Get().Active()) {
+                const std::string ask = AskFirst("cancel", p["confirmed"].value<bool>(),
+                                                 "hủy hẳn bản in " + link.Get().file + " phải không? Hủy rồi không in tiếp được.");
+                if (!ask.empty()) return ask;
+            }
+            if (const std::string why = link.Request(command); !why.empty()) return "Không làm được. " + why;
             PrinterView::Open();
-            return std::string(pause ? "Đã gửi lệnh tạm dừng" : "Đã gửi lệnh in tiếp") +
-                   " tới máy in, kết quả hiện trên màn hình.";
+            return link.Doing() + ". Kết quả hiện trên màn hình.";
+        });
+    mcp.AddTool(
+        "self.printer.set",
+        "Set one value on the 3D printer. target: nozzle or bed (degrees C, 0 = off), fan, speed or flow (percent), "
+        "move_x, move_y or move_z (millimetres from where it is, may be negative), extrude (millimetres, negative = "
+        "retract). E.g. 'nung dau in 210 do' is nozzle 210, 'ban in 60 do' is bed 60, 'tang toc do in 120%' is speed 120. "
+        "For nozzle and bed together call it twice. Pass exactly the number the user said. When it is refused, "
+        "tell the user the reason and the limit.",
+        PropertyList({Property("target", kPropertyTypeString), Property("value", kPropertyTypeInteger)}),
+        [](const PropertyList& p) -> ToolResult {
+            auto& link = GetInstance();
+            if (const std::string why = link.Set(p["target"].value<std::string>(), p["value"].value<int>()); !why.empty()) return why;
+            PrinterView::Open();
+            return link.Doing() + ".";
+        });
+    mcp.AddTool(
+        "self.printer.print",
+        "Start a print from a file that is already on the 3D printer. file: the name the user said, or empty for the "
+        "last print ('in lai ban vua roi', 'in lai lan nua'). Always call it first without confirmed.",
+        PropertyList({Property("file", kPropertyTypeString, std::string("")), Property("confirmed", kPropertyTypeBoolean, false)}),
+        [](const PropertyList& p) -> ToolResult {
+            auto& link = GetInstance();
+            const auto data = link.Get();
+            const auto spoken = p["file"].value<std::string>();
+            std::string path;
+            if (PrinterModel::Fold(spoken).empty()) {
+                if (data.conn == PrinterConn::kOnline && !data.last.path.empty() && !data.last.exists) {
+                    return "File " + data.last.file + " không còn trên máy in.";
+                }
+                path = data.last.path;
+                if (data.conn == PrinterConn::kOnline && path.empty()) return std::string("Máy in chưa có bản in nào trước đó.");
+            } else if (data.conn == PrinterConn::kOnline) {
+                const auto found = link.Find(spoken, 4);
+                if (found.empty()) return "Không thấy file nào tên " + spoken + " trên máy in. Nếu vừa chép file lên thì thử lại sau vài giây.";
+                if (found.size() > 1) {
+                    std::string names;
+                    for (const auto& f : found) names += (names.empty() ? "" : ", ") + PrinterModel::FileName(f);
+                    return "Có nhiều file gần giống: " + names + ". Hỏi người dùng muốn in file nào.";
+                }
+                path = found[0];
+            }
+            if (data.conn == PrinterConn::kOnline && data.access == PrinterAccess::kAllowed && !data.Active()) {
+                const std::string ask = AskFirst("print " + path, p["confirmed"].value<bool>(),
+                                                 "in file " + PrinterModel::FileName(path) + ", bàn in đã dọn trống chưa?");
+                if (!ask.empty()) return ask;
+            }
+            if (const std::string why = link.Print(path); !why.empty()) return "Không in được. " + why;
+            PrinterView::Open();
+            return link.Doing() + ". Kết quả hiện trên màn hình.";
+        });
+    mcp.AddTool(
+        "self.printer.files",
+        "Names of files on the 3D printer, newest first. Use when the user asks which files can be printed. search: "
+        "words from the name, or empty for the newest ones.",
+        PropertyList({Property("search", kPropertyTypeString, std::string(""))}), [](const PropertyList& p) -> ToolResult {
+            const auto data = GetInstance().Get();
+            if (data.conn != PrinterConn::kOnline || data.access != PrinterAccess::kAllowed) return PrinterModel::Sentence(data, time(nullptr));
+            std::string names;
+            for (const auto& f : GetInstance().Find(p["search"].value<std::string>(), 6)) names += (names.empty() ? "" : ", ") + PrinterModel::FileName(f);
+            return names.empty() ? std::string("Không thấy file nào.") : "Các file: " + names + ".";
         });
     mcp.AddTool("self.printer.show",
                 "Open the 3D printer page on the screen. Use when the user says 'mo man hinh may in', 'xem may in'.",

@@ -14,7 +14,7 @@
 // be called from any task.
 class PrinterLink {
 public:
-    enum class Command { kNone, kPause, kResume, kCancel };
+    enum class Command { kNone, kPause, kResume, kCancel, kHome, kMotorsOff, kCooldown, kRestart, kStart, kSet };
 
     struct Found {
         std::string host;
@@ -41,8 +41,13 @@ public:
 
     // Checks the last known state, then queues the command. Returns "" when queued, or why it was not.
     std::string Request(Command command);
-    Command Pending();                           // sent, the printer has not changed state yet
+    std::string Set(const std::string& what, int value);   // see PrinterModel::BuildSet, same answer as Request
+    std::string Print(const std::string& path);            // starts a file that is on the printer
+    std::vector<std::string> Find(const std::string& spoken, size_t max);   // files on the printer, newest first
+    void EmergencyStop();                        // at once, also while another request is waiting
+    std::string Doing();                         // "Đang nung đầu in tới 200 độ", "" = nothing pending
     std::string Notice();                        // result worth showing for a few seconds
+    void SetNotice(const std::string& text);
 
     void StartScan();
     void StopScan();
@@ -66,18 +71,32 @@ private:
     void CheckAccess();
     void UpdatePhonePage();
     void Poll(const std::string& host);
-    void Send(const std::string& host, Command command);
+    struct Order {
+        Command command = Command::kNone;
+        std::string path;     // Moonraker request
+        std::string doing;
+        bool undo = false;    // a G-code state was saved: restore it when the script fails
+    };
+    std::string Check(Command command);          // mutex_ held
+    void Queue(Order order);                     // mutex_ held
+    void Send(const std::string& host, const Order& order);
+    void ReadLists(const std::string& host);
+    void RunEmergencyStop();
     void RunScan();
     int Fetch(const char* method, const std::string& url, int timeout_ms, size_t max_body, std::string* body);
-    void SetNotice(const std::string& text);
     void Announce();
 
     std::atomic<int> saves_{0};
     std::mutex mutex_;
     PrinterData data_;
     std::string host_;
-    Command queued_ = Command::kNone;
-    Command pending_ = Command::kNone;
+    Order queued_;
+    Order pending_;
+    std::string files_;
+    bool files_wanted_ = false;
+    bool stopping_ = false;        // the emergency stop is on its way
+    std::string alert_title_;      // rings for a moment, day and night
+    std::string alert_text_;
     int64_t pending_until_ = 0;
     std::string notice_;
     int64_t notice_until_ = 0;
@@ -98,6 +117,10 @@ private:
     int estimated_s_ = 0;
     bool history_due_ = true;      // the last job may have changed since it was read
     std::string history_for_;      // printer it was read from
+    bool limits_due_ = true;
+    bool files_due_ = true;
+    int64_t next_files_ = 0;
+    int64_t next_limits_ = 0;      // not before, when the answer was no use
 
     std::string finished_title_;   // "Đã in xong", shown on the home screen until somebody looks
     std::string finished_file_;

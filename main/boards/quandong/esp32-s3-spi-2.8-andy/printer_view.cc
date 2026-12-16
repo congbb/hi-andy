@@ -1,5 +1,6 @@
 #include "printer_view.h"
 
+#include <driver/gpio.h>
 #include <lvgl.h>
 
 #include <algorithm>
@@ -36,7 +37,7 @@ const Palette kNight = {0x120F08, 0x1D1810, 0x4A3E2A, 0xF2EBDD, 0xA89B7C, 0x3A30
 constexpr uint32_t kGreen = 0x2E9E5B;
 constexpr uint32_t kAmber = 0xE08A00;
 
-enum class Page { kStatus, kConfirm, kFind, kType, kPhone };
+enum class Page { kStatus, kConfirm, kFind, kType, kPhone, kControl, kAgain, kStop };
 enum Action {
     kActNone,
     kActClose,
@@ -49,6 +50,14 @@ enum Action {
     kActType,
     kActSave,
     kActErase,
+    kActControl,
+    kActPla,
+    kActPetg,
+    kActCooldown,
+    kActHome,
+    kActAskAgain,
+    kActAgain,
+    kActRestart,
     kActKey = 100,      // + character
     kActPick = 1000,    // + index in the scan result
 };
@@ -57,12 +66,16 @@ constexpr uint32_t kTickMs = 200;
 constexpr int kIdleTicks = 60 * 1000 / kTickMs;     // closes by itself after a minute, unless printing
 constexpr int kPhoneIdleTicks = 5 * kIdleTicks;     // time to fetch the phone
 constexpr int kPhoneSavedTicks = 5000 / kTickMs;    // the phone shows the result before its page goes away
+constexpr int kStopTicks = 2000 / kTickMs;          // held this much longer = emergency stop
 constexpr int kMaxRows = 3;
 
 std::atomic<bool> g_open_req{false};
 std::atomic<bool> g_close_req{false};
 std::atomic<bool> g_phone_req{false};
+std::atomic<bool> g_stop_req{false};
 std::atomic<bool> g_shown{false};
+int g_stop_ticks = 0;
+int g_then_bed = 0;              // nozzle and bed in a row: the bed waits until the nozzle has been sent
 bool g_touch = true;
 bool g_open = false;
 bool g_over_talk = false;       // opened by voice: stay on top until that conversation ends
@@ -180,7 +193,7 @@ bool LastKnown(const PrinterData& d) {
     return !d.last.file.empty() && !PrinterModel::LastResult(d.last).empty();
 }
 
-void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::string& notice) {
+void PaintStatus(const PrinterData& d, const std::string& doing, const std::string& notice) {
     if (d.access != PrinterAccess::kAllowed) {
         Header("Máy in 3D", "VIP", kAmber);
         if (d.access == PrinterAccess::kDenied) {
@@ -219,15 +232,22 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
                 break;
             case PrinterConn::kNotReady:
                 Header("Máy in 3D", "Chưa sẵn sàng", kAmber);
-                Message("Klipper chưa sẵn sàng", d.message.empty() ? "Kiểm tra trên máy in." : d.message.substr(0, d.message.find('\n')));
+                Message("Klipper chưa sẵn sàng", (d.message.empty() ? "Kiểm tra trên máy in." : d.message) +
+                                                     (g_touch ? "" : "\nKhi đã an toàn, nói “Khởi động lại máy in”."));
                 break;
             default:
                 Header("Máy in 3D", "Mất kết nối", C().danger);
                 Message("Không thấy máy in", d.host + "\nMáy có thể đang tắt hoặc khác mạng WiFi.");
                 break;
         }
+        if (!doing.empty() || !notice.empty()) {
+            Text(g_body, 16, 160, 288, &qd_t12, doing.empty() ? C().danger : C().muted, doing.empty() ? notice : doing);
+        }
         if (!g_touch) {
             Text(g_body, 16, 204, 288, &qd_t12, C().muted, "BOOT: bấm để đóng, giữ 2 giây để chọn máy in");
+        } else if (d.conn == PrinterConn::kNotReady) {
+            Button(16, 190, 184, 40, "Khởi động lại", kActRestart, Look::kMain);
+            Button(208, 190, 96, 40, "Đóng", kActClose);
         } else {
             Button(16, 190, 184, 40, d.conn == PrinterConn::kNone ? "Tìm máy in" : "Đổi máy in", kActFind,
                    d.conn == PrinterConn::kNone ? Look::kMain : Look::kPlain);
@@ -275,24 +295,51 @@ void PaintStatus(const PrinterData& d, PrinterLink::Command pending, const std::
     Fact(16, "Đầu in", Temperature(d.nozzle, d.nozzle_target));
     Fact(164, "Bàn in", Temperature(d.bed, d.bed_target));
 
-    if (pending != PrinterLink::Command::kNone || !notice.empty()) {
-        const std::string text = pending == PrinterLink::Command::kPause    ? "Đang tạm dừng..."
-                                 : pending == PrinterLink::Command::kResume ? "Đang in tiếp..."
-                                 : pending == PrinterLink::Command::kCancel ? "Đang hủy bản in..."
-                                                                            : notice;
-        Text(g_body, 16, 200, g_touch ? 184 : 288, &qd_t12, pending == PrinterLink::Command::kNone ? C().danger : C().muted,
-             text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    if (!doing.empty() || !notice.empty()) {
+        Text(g_body, 16, 200, g_touch ? 184 : 288, &qd_t12, doing.empty() ? C().danger : C().muted,
+             doing.empty() ? notice : doing, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
         if (g_touch) Button(208, 190, 96, 40, "Đóng", kActClose);
     } else if (!g_touch) {
-        Text(g_body, 16, 204, 288, &qd_t12, C().muted, "BOOT: bấm để đóng, giữ 2 giây để đổi máy in");
+        Text(g_body, 16, 204, 288, &qd_t12, C().muted, active ? "BOOT: bấm để đóng, giữ 4 giây để dừng khẩn cấp"
+                                                                : "BOOT: bấm để đóng, giữ 2 giây để đổi máy in");
     } else if (active) {
         Button(16, 190, 106, 40, paused ? "In tiếp" : "Tạm dừng", kActPauseResume, Look::kMain);
         Button(130, 190, 84, 40, "Hủy in", kActAskCancel, Look::kDanger);
         Button(222, 190, 82, 40, "Đóng", kActClose);
     } else {
-        Button(16, 190, 184, 40, "Đổi máy in", kActFind);
+        Button(16, 190, 184, 40, "Điều khiển", kActControl, Look::kMain);
         Button(208, 190, 96, 40, "Đóng", kActClose);
     }
+}
+
+void PaintControl(const std::string& doing, const std::string& notice) {
+    Text(g_body, 16, 10, 120, &qd_b20, C().text, "Điều khiển");
+    Text(g_body, 140, 14, 164, &qd_t12, doing.empty() ? C().danger : C().muted, doing.empty() ? notice : doing, LV_TEXT_ALIGN_RIGHT);
+    Button(16, 42, 140, 42, "PLA 210/60", kActPla);
+    Button(164, 42, 140, 42, "PETG 240/75", kActPetg);
+    Button(16, 90, 140, 42, "Tắt nhiệt", kActCooldown);
+    Button(164, 90, 140, 42, "Về gốc", kActHome);
+    Button(16, 138, 140, 42, "In lại", kActAskAgain);
+    Button(164, 138, 140, 42, "Đổi máy in", kActFind);
+    Button(16, 190, 288, 40, "Quay lại", kActBack);
+}
+
+void PaintAgain(const PrinterData& d) {
+    Header("In lại?");
+    Text(g_body, 16, 52, 288, &qd_t16, C().text, d.last.file, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    Text(g_body, 16, 112, 288, &qd_t16, C().muted, "Bàn in đã dọn trống chưa? Máy sẽ tự nung và chạy ngay.", LV_TEXT_ALIGN_LEFT,
+         LV_LABEL_LONG_WRAP);
+    Button(16, 178, 140, 50, "Không", kActBack, Look::kPlain, &qd_b20);
+    Button(164, 178, 140, 50, "In ngay", kActAgain, Look::kMain, &qd_b20);
+}
+
+void PaintStop() {
+    Box(g_body, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, 0xB3261E);
+    Text(g_body, 16, 56, 288, &qd_b20, 0xFFFFFF, "DỪNG KHẨN CẤP", LV_TEXT_ALIGN_CENTER);
+    Text(g_body, 16, 94, 288, &qd_t16, 0xFFFFFF, "Giữ tiếp nút BOOT để dừng máy in.\nThả ra thì máy vẫn in bình thường.",
+         LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_WRAP);
+    Box(g_body, 40, 170, 240, 16, 8, 0x7A1712);
+    Box(g_body, 40, 170, std::clamp(240 * g_stop_ticks / kStopTicks, 16, 240), 16, 8, 0xFFFFFF);
 }
 
 void PaintConfirm(const PrinterData& d) {
@@ -425,6 +472,7 @@ void DoClose() {
     if (!g_open) return;
     GoTo(Page::kStatus);
     g_open = false;
+    g_then_bed = 0;
     PrinterLink::GetInstance().SetWatching(false);
 }
 
@@ -448,6 +496,10 @@ void DoPhone() {
     g_idle = 0;
     GoTo(Page::kPhone);
     link.OpenPhonePage();
+}
+
+void Say(const std::string& why) {
+    if (!why.empty()) PrinterLink::GetInstance().SetNotice(why);
 }
 
 void Handle(int action) {
@@ -477,7 +529,31 @@ void Handle(int action) {
             link.Request(PrinterLink::Command::kCancel);
             GoTo(Page::kStatus);
             break;
-        case kActBack: GoTo(g_page == Page::kType ? Page::kFind : Page::kStatus); break;
+        case kActBack: GoTo(g_page == Page::kType ? Page::kFind : g_page == Page::kAgain ? Page::kControl : Page::kStatus); break;
+        case kActControl: GoTo(Page::kControl); break;
+        case kActPla:
+        case kActPetg: {
+            const std::string why = link.Set("nozzle", action == kActPla ? 210 : 240);
+            Say(why);
+            if (why.empty()) g_then_bed = action == kActPla ? 60 : 75;
+            break;
+        }
+        case kActCooldown: Say(link.Request(PrinterLink::Command::kCooldown)); break;
+        case kActHome: Say(link.Request(PrinterLink::Command::kHome)); break;
+        case kActRestart: Say(link.Request(PrinterLink::Command::kRestart)); break;
+        case kActAskAgain: {
+            const auto last = link.Get().last;
+            if (last.path.empty() || !last.exists) {
+                Say("Không có file để in lại");
+            } else {
+                GoTo(Page::kAgain);
+            }
+            break;
+        }
+        case kActAgain:
+            Say(link.Print(link.Get().last.path));
+            GoTo(Page::kStatus);
+            break;
         case kActFind:
             GoTo(Page::kFind);
             link.StartScan();
@@ -504,7 +580,7 @@ void Handle(int action) {
 }
 
 // Everything that is drawn, as text: the page is rebuilt only when it changes.
-std::string Key(const PrinterData& d, PrinterLink::Command pending, const std::string& notice,
+std::string Key(const PrinterData& d, const std::string& doing, const std::string& notice,
                 const PrinterLink::Scan& scan, const std::string& url) {
     char buf[200];
     std::string key = std::to_string(static_cast<int>(g_page)) + (g_night ? "n" : "d");
@@ -516,11 +592,15 @@ std::string Key(const PrinterData& d, PrinterLink::Command pending, const std::s
                    std::to_string(scan.found.size()) + "|" + (g_phone_saved ? d.host : "");
         case Page::kType:
             return key + g_input + "|" + g_type_error;
+        case Page::kControl:
+            return key + doing + "|" + notice;
+        case Page::kStop:
+            return key + std::to_string(g_stop_ticks);
         default:
-            snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|%d|", (int)d.access, (int)d.conn,
+            snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|", (int)d.access, (int)d.conn,
                      (int)d.state, d.percent, (d.left_s + 30) / 60, d.left_s < 0 ? (d.done_s + 30) / 60 : 0, d.layer,
-                     d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target, (int)pending);
-            return key + buf + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + notice;
+                     d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target);
+            return key + buf + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + doing + "|" + notice;
     }
 }
 
@@ -560,6 +640,12 @@ void OnTick(lv_timer_t*) {
     if (g_open_req.exchange(false)) DoOpen();
     if (g_close_req.exchange(false)) DoClose();
     if (g_phone_req.exchange(false)) DoPhone();
+    if (g_stop_req.exchange(false)) {
+        if (!g_open) DoOpen();
+        g_auto_phone = false;
+        g_stop_ticks = 0;
+        GoTo(Page::kStop);
+    }
     if (const int action = g_action; action != kActNone) {
         g_action = kActNone;
         if (g_open) Handle(action);
@@ -569,10 +655,23 @@ void OnTick(lv_timer_t*) {
         return;
     }
 
+    if (g_page == Page::kStop) {
+        if (gpio_get_level(BOOT_BUTTON_GPIO) != 0) {
+            GoTo(Page::kStatus);
+        } else if (++g_stop_ticks >= kStopTicks) {
+            PrinterLink::GetInstance().EmergencyStop();
+            GoTo(Page::kStatus);
+        }
+    }
+    if (g_then_bed > 0 && PrinterLink::GetInstance().Doing().empty()) {
+        Say(PrinterLink::GetInstance().Set("bed", g_then_bed));
+        g_then_bed = 0;
+    }
+
     const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     if (idle) g_over_talk = false;
     const bool ringing = Planner::GetInstance().Ringing();
-    Show((idle || g_over_talk) && !ringing);
+    Show(((idle || g_over_talk) && !ringing) || g_page == Page::kStop);
     if (!g_shown) return;
 
     auto& link = PrinterLink::GetInstance();
@@ -589,6 +688,7 @@ void OnTick(lv_timer_t*) {
     }
     const auto scan = g_page == Page::kFind || g_page == Page::kPhone ? link.GetScan() : PrinterLink::Scan();
     if (g_page == Page::kConfirm && !data.Active()) GoTo(Page::kStatus);   // it ended while we were asking
+    if ((g_page == Page::kControl || g_page == Page::kAgain) && (data.Active() || data.conn != PrinterConn::kOnline)) GoTo(Page::kStatus);
 
     if (Touching() || (scan.running && g_page == Page::kFind)) g_idle = 0;
     if (++g_idle > (g_page == Page::kPhone ? kPhoneIdleTicks : kIdleTicks)) {
@@ -605,22 +705,26 @@ void OnTick(lv_timer_t*) {
     }
 
     g_night = Night();
-    const auto pending = link.Pending();
+    const auto doing = link.Doing();
     const auto notice = link.Notice();
     const std::string url = g_page == Page::kPhone ? link.PhoneUrl() : "";
-    const std::string key = Key(data, pending, notice, scan, url);
+    const std::string key = Key(data, doing, notice, scan, url);
     // Not while a finger is down: rebuilding would swallow the click.
     if (key == g_key || (Touching() && !g_key.empty())) return;
     g_key = key;
     lv_obj_clean(g_body);
     lv_obj_set_style_bg_color(g_body, lv_color_hex(C().bg), 0);
     switch (g_page) {
-        case Page::kStatus: PaintStatus(data, pending, notice); break;
+        case Page::kStatus: PaintStatus(data, doing, notice); break;
+        case Page::kControl: PaintControl(doing, notice); break;
+        case Page::kAgain: PaintAgain(data); break;
+        case Page::kStop: PaintStop(); break;
         case Page::kConfirm: PaintConfirm(data); break;
         case Page::kFind: PaintFind(scan); break;
         case Page::kType: PaintType(); break;
         case Page::kPhone: PaintPhone(data, scan, url); break;
     }
+    lv_obj_update_layout(g_body);   // a touch that lands before the next frame must find the new buttons
 }
 
 }  // namespace
@@ -639,6 +743,12 @@ void Close() { g_close_req = true; }
 bool HandleBoot() {
     if (!g_shown.load() || g_touch) return false;
     g_close_req = true;
+    return true;
+}
+
+bool HandleEmergency() {
+    if (!PrinterLink::GetInstance().Get().Active()) return false;
+    g_stop_req = true;
     return true;
 }
 
