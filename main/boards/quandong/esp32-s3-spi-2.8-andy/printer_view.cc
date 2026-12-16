@@ -17,6 +17,15 @@ LV_FONT_DECLARE(qd_t12);
 LV_FONT_DECLARE(qd_t16);
 LV_FONT_DECLARE(qd_b20);
 
+// QR encoder that is already in the firmware through esp_emote_gfx, whose header is private. LVGL's own
+// lv_qrcode carries the same functions, so turning it on makes the link fail with duplicate symbols.
+extern "C" {
+bool qrcodegen_encodeText(const char* text, uint8_t temp[], uint8_t qrcode[], int ecc, int min_version,
+                          int max_version, int mask, bool boost_ecc);
+int qrcodegen_getSize(const uint8_t qrcode[]);
+bool qrcodegen_getModule(const uint8_t qrcode[], int x, int y);
+}
+
 namespace {
 
 struct Palette {
@@ -336,6 +345,32 @@ void PaintType() {
     Button(220, 192, 88, 40, "Quay lại", kActBack);
 }
 
+constexpr int kQrMaxVersion = 5;    // 37 modules, far more than "http://192.168.100.241/4821" needs
+constexpr int kQrBytes = ((kQrMaxVersion * 4 + 17) * (kQrMaxVersion * 4 + 17) + 7) / 8 + 1;
+uint8_t g_qr[kQrBytes];
+
+void DrawQr(lv_event_t* e) {
+    const int n = qrcodegen_getSize(g_qr);
+    lv_area_t box;
+    lv_obj_get_coords(static_cast<lv_obj_t*>(lv_event_get_current_target(e)), &box);
+    const int px = 124 / n;
+    const int left = box.x1 + (lv_area_get_width(&box) - n * px) / 2;
+    const int top = box.y1 + (lv_area_get_height(&box) - n * px) / 2;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.bg_color = lv_color_black();
+    dsc.bg_opa = LV_OPA_COVER;
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+            if (!qrcodegen_getModule(g_qr, x, y)) continue;
+            const int from = x;
+            while (x + 1 < n && qrcodegen_getModule(g_qr, x + 1, y)) x++;
+            const lv_area_t run = {left + from * px, top + y * px, left + (x + 1) * px - 1, top + (y + 1) * px - 1};
+            lv_draw_rect(lv_event_get_layer(e), &dsc, &run);
+        }
+    }
+}
+
 void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::string& url) {
     Header("Chọn máy in");
     if (url.empty()) {
@@ -346,12 +381,10 @@ void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::
     } else {
         // Dark on white with a quiet zone, in both themes: phones read that best.
         lv_obj_t* paper = Box(g_body, 164, 42, 144, 144, 8, 0xFFFFFF);
-        lv_obj_t* qr = lv_qrcode_create(paper);
-        lv_qrcode_set_size(qr, 124);
-        lv_qrcode_set_dark_color(qr, lv_color_black());
-        lv_qrcode_set_light_color(qr, lv_color_white());
-        lv_qrcode_update(qr, url.data(), url.size());
-        lv_obj_center(qr);
+        uint8_t temp[kQrBytes];
+        if (qrcodegen_encodeText(url.c_str(), temp, g_qr, 1 /* medium */, 1, kQrMaxVersion, -1 /* auto mask */, true)) {
+            lv_obj_add_event_cb(paper, DrawQr, LV_EVENT_DRAW_MAIN_END, nullptr);
+        }
         if (g_phone_saved) {
             Text(g_body, 16, 46, 140, &qd_b20, kGreen, "Đã lưu");
             Text(g_body, 16, 74, 140, &qd_t16, C().text, d.host, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
