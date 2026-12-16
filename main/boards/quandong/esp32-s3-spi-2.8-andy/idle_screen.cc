@@ -71,7 +71,7 @@ std::atomic<int> g_level{0};
 std::vector<Styled> g_styled;
 lv_obj_t *g_root, *g_panel, *g_month, *g_day, *g_weekday, *g_divider, *g_lunar_cap, *g_lunar, *g_canchi;
 lv_obj_t *g_hh, *g_colon, *g_mm, *g_status, *g_brand;
-lv_obj_t *g_bat_body, *g_bat_fill, *g_bat_nub, *g_bat_pct;
+lv_obj_t *g_bat_body, *g_bat_fill, *g_bat_nub;
 int g_bat_last = -2;
 int g_bat_chg_last = -1;
 lv_obj_t* g_bat_bolt = nullptr;
@@ -245,15 +245,11 @@ void Build() {
     lv_obj_set_pos(g_brand, 172, 8);
     g_status = Label(g_root, &qd_t12, R_MUTED);
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_status, 82);
+    lv_obj_set_width(g_status, 112);
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(g_status, 170, 8);
 
-    // battery: percent text + little battery icon, top right (hidden when there is no reading)
-    g_bat_pct = Label(g_root, &qd_t12, R_MUTED, "");
-    lv_obj_set_width(g_bat_pct, 36);
-    lv_obj_set_style_text_align(g_bat_pct, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(g_bat_pct, 250, 8);
+    // battery: a little icon, top right, no number (hidden when there is no reading)
     g_bat_body = Plain(g_root, 290, 9, 22, 12);
     lv_obj_set_style_radius(g_bat_body, 3, 0);
     lv_obj_set_style_border_width(g_bat_body, 1, 0);
@@ -269,7 +265,6 @@ void Build() {
     lv_obj_set_pos(g_bat_bolt, 6, -1);
     lv_obj_add_flag(g_bat_bolt, LV_OBJ_FLAG_HIDDEN);
     g_bat_nub = Box(g_root, 312, 12, 2, 6, 1, R_MUTED);
-    lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
 
@@ -486,21 +481,16 @@ void UpdateStatus() {
     if (pct != g_bat_last) {
         g_bat_last = pct;
         if (pct < 0) {
-            lv_obj_add_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_add_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         } else {
-            char b[24];
-            snprintf(b, sizeof(b), "%d%%", pct);
-            lv_label_set_text(g_bat_pct, b);
             int w = (18 * pct + 50) / 100;
             if (w < 3) w = 3;
             lv_obj_set_width(g_bat_fill, w);
             // three colours: green, yellow below 40 %, red at 15 % and under
             uint32_t col = pct <= 15 ? 0xD64545 : (pct < 40 ? 0xE0A000 : 0x2E9E5B);
             lv_obj_set_style_bg_color(g_bat_fill, lv_color_hex(col), 0);
-            lv_obj_remove_flag(g_bat_pct, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(g_bat_body, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(g_bat_nub, LV_OBJ_FLAG_HIDDEN);
         }
     }
