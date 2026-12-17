@@ -17,6 +17,9 @@
 #include "planner.h"
 #include "printer_link.h"
 
+// Part of LVGL (src/misc/cache/instance/lv_image_cache.h) but not reached through lvgl.h.
+extern "C" void lv_image_cache_drop(const void* src);
+
 LV_FONT_DECLARE(qd_t12);
 LV_FONT_DECLARE(qd_t16);
 LV_FONT_DECLARE(qd_b20);
