@@ -2,6 +2,7 @@
 #define _PRINTER_LINK_H_
 
 #include <atomic>
+#include <memory>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -61,6 +62,9 @@ public:
     void SetWatching(bool watching);             // the printer page is open: ask more often
     std::string HomeLine(int* percent);          // text for the home screen, "" = nothing to show
     void DismissFinished();
+    // The slicer's PNG picture of the part being printed (or just printed), null = none. path names the file it
+    // belongs to.
+    std::shared_ptr<const std::string> Thumbnail(std::string* path);
 
     static void RegisterMcpTools();
 
@@ -81,6 +85,7 @@ private:
     void Queue(Order order);                     // mutex_ held
     void Send(const std::string& host, const Order& order);
     void ReadLists(const std::string& host);
+    void FetchThumbnail(const std::string& base, const std::string& path);
     void RunEmergencyStop();
     void RunScan();
     int Fetch(const char* method, const std::string& url, int timeout_ms, size_t max_body, std::string* body);
@@ -99,6 +104,8 @@ private:
     std::string alert_text_;
     int64_t pending_until_ = 0;
     std::string notice_;
+    std::string thumb_path_;
+    std::shared_ptr<const std::string> thumb_;
     int64_t notice_until_ = 0;
     Scan scan_;
     bool scan_request_ = false;
@@ -115,6 +122,9 @@ private:
     int access_tries_ = 0;
     std::string estimated_for_;
     int estimated_s_ = 0;
+    std::string thumb_url_;        // of the file in estimated_for_, "" = it has none
+    std::string thumb_tried_;      // file whose picture was fetched, or given up
+    int thumb_failures_ = 0;
     bool history_due_ = true;      // the last job may have changed since it was read
     std::string history_for_;      // printer it was read from
     bool limits_due_ = true;

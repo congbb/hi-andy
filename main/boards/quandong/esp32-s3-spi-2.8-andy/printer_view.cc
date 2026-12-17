@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -243,12 +244,124 @@ constexpr int kLayerHeight = 4;
 constexpr uint8_t kVase[kSceneLayers] = {28, 29, 31, 32, 33, 34, 35, 35, 36, 36, 35, 35, 34, 33, 32,
                                          31, 29, 28, 26, 24, 23, 21, 20, 18, 17, 16, 15, 15, 14, 14};
 
+// ---- the slicer's picture of the part, in place of the vase -------------------------------------
+// Decoded once per file into a small buffer of its own: decoding the PNG at each redraw would be slow.
+constexpr int kThumbWidth = 112;
+constexpr int kThumbTop = 46;          // below the parked nozzle
+std::shared_ptr<const std::string> g_thumb_png;   // what g_thumb was made from
+std::string g_thumb_path;
+lv_draw_buf_t* g_thumb = nullptr;
+int g_thumb_gen = 0;                   // goes up when g_thumb changes, so the page is rebuilt
+lv_image_dsc_t g_png_dsc;              // the PNG handed to LVGL's decoder
+
+void DropThumb() {
+    if (!g_thumb) return;
+    lv_image_cache_drop(g_thumb);      // LVGL remembers images by address
+    lv_draw_buf_destroy(g_thumb);
+    g_thumb = nullptr;
+}
+
+// PNG -> the part alone (transparent border cut off), scaled to fit max_w x max_h. nullptr when it cannot.
+lv_draw_buf_t* MakeThumb(const std::string& png, int max_w, int max_h) {
+    if (png.size() < 24) return nullptr;
+    auto be32 = [&](size_t at) {
+        return static_cast<int>(static_cast<uint8_t>(png[at]) << 24 | static_cast<uint8_t>(png[at + 1]) << 16 |
+                                static_cast<uint8_t>(png[at + 2]) << 8 | static_cast<uint8_t>(png[at + 3]));
+    };
+    const int w = be32(16), h = be32(20);
+    if (w < 8 || h < 8 || w > 600 || h > 600) return nullptr;
+
+    g_png_dsc = {};
+    g_png_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    g_png_dsc.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
+    g_png_dsc.header.w = w;
+    g_png_dsc.header.h = h;
+    g_png_dsc.data_size = png.size();
+    g_png_dsc.data = reinterpret_cast<const uint8_t*>(png.data());
+
+    // Let LVGL decode it by drawing it once into a canvas of the same size.
+    lv_draw_buf_t* full = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    if (!full) return nullptr;
+    lv_draw_buf_clear(full, nullptr);
+    lv_obj_t* screen = lv_obj_create(nullptr);
+    lv_obj_t* canvas = lv_canvas_create(screen);
+    lv_canvas_set_draw_buf(canvas, full);
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+    lv_draw_image_dsc_t dsc;
+    lv_draw_image_dsc_init(&dsc);
+    dsc.src = &g_png_dsc;
+    const lv_area_t all = {0, 0, w - 1, h - 1};
+    lv_draw_image(&layer, &dsc, &all);
+    lv_canvas_finish_layer(canvas, &layer);
+    lv_obj_delete(screen);
+    lv_image_cache_drop(&g_png_dsc);
+    g_png_dsc.data = nullptr;
+
+    const uint32_t stride = full->header.stride;
+    auto px = [&](int x, int y) { return full->data + y * stride + x * 4; };   // B G R A
+    int x1 = w, y1 = h, x2 = -1, y2 = -1;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (px(x, y)[3] > 24) {
+                x1 = std::min(x1, x), x2 = std::max(x2, x);
+                y1 = std::min(y1, y), y2 = std::max(y2, y);
+            }
+        }
+    }
+    if (x2 < 0) {   // nothing visible: the decoder failed
+        lv_draw_buf_destroy(full);
+        return nullptr;
+    }
+    const int bw = x2 - x1 + 1, bh = y2 - y1 + 1;
+    const float scale = std::min(static_cast<float>(max_w) / bw, static_cast<float>(max_h) / bh);
+    const int ow = std::clamp(static_cast<int>(bw * scale + 0.5f), 1, max_w);
+    const int oh = std::clamp(static_cast<int>(bh * scale + 0.5f), 1, max_h);
+    lv_draw_buf_t* out = lv_draw_buf_create(ow, oh, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    if (out) {
+        // Average of the source pixels under each new one, weighted by their alpha so edges stay clean.
+        for (int oy = 0; oy < oh; ++oy) {
+            const int sy1 = y1 + oy * bh / oh, sy2 = std::max(sy1 + 1, y1 + (oy + 1) * bh / oh);
+            uint8_t* row = out->data + oy * out->header.stride;
+            for (int ox = 0; ox < ow; ++ox) {
+                const int sx1 = x1 + ox * bw / ow, sx2 = std::max(sx1 + 1, x1 + (ox + 1) * bw / ow);
+                uint32_t b = 0, g = 0, r = 0, a = 0, n = 0;
+                for (int y = sy1; y < sy2; ++y) {
+                    for (int x = sx1; x < sx2; ++x) {
+                        const uint8_t* p = px(x, y);
+                        b += p[0] * p[3], g += p[1] * p[3], r += p[2] * p[3], a += p[3], ++n;
+                    }
+                }
+                uint8_t* q = row + ox * 4;
+                q[0] = a ? b / a : 0, q[1] = a ? g / a : 0, q[2] = a ? r / a : 0, q[3] = a / n;
+            }
+        }
+    }
+    lv_draw_buf_destroy(full);
+    return out;
+}
+
+int SceneBed() { return g_touch ? 156 : 196; }
+
+// Follows the picture the link has for the current file. Runs in the LVGL task.
+void UpdateThumb() {
+    std::string path;
+    auto png = PrinterLink::GetInstance().Thumbnail(&path);
+    if (png == g_thumb_png) return;
+    g_thumb_png = png;
+    g_thumb_path = path;
+    DropThumb();
+    if (png) g_thumb = MakeThumb(*png, kThumbWidth, SceneBed() - kThumbTop);
+    ++g_thumb_gen;
+}
+
 struct Scene {
     int bed = 0;          // y of the bed
     int done = 0;         // layers already printed
     bool job = false;     // show the rest of the part and put the nozzle on it
     bool extruding = false;
     bool hot_nozzle = false, hot_bed = false;
+    bool picture = false; // the slicer's picture instead of the vase
 };
 Scene g_scene;
 
@@ -274,13 +387,36 @@ void DrawScene(lv_event_t* e) {
     rect(10, 14, 5, s.bed - 4, 2, metal);
     rect(137, 14, 5, s.bed - 4, 2, metal);
     rect(10, 10, 132, 6, 3, metal);
-    for (int i = 0; i < (s.job ? kSceneLayers : s.done); ++i) {
-        const bool solid = i < s.done;
-        rect(kMid - kVase[i], s.bed - (i + 1) * kLayerHeight, 2 * kVase[i], solid ? kLayerHeight : kLayerHeight - 2, solid ? 2 : 1,
-             solid ? (i % 2 ? 0x17A08F : 0x0E8073) : ghost);
+    int ny = s.job ? s.bed - s.done * kLayerHeight : 44;
+    int nx = s.job ? kMid + kVase[std::min(s.done, kSceneLayers - 1)] - 12 : 112;
+    if (s.picture && g_thumb) {
+        // The part stands on the bed; what is not printed yet is faded, the nozzle works at the line between.
+        const int w = g_thumb->header.w, h = g_thumb->header.h;
+        const lv_area_t at = {box.x1 + kMid - w / 2, box.y1 + s.bed - h, box.x1 + kMid - w / 2 + w - 1, box.y1 + s.bed - 1};
+        lv_draw_image_dsc_t img;
+        lv_draw_image_dsc_init(&img);
+        img.src = g_thumb;
+        lv_draw_image(layer, &img, &at);
+        const int printed = s.done * h / kSceneLayers;
+        if (printed < h) {
+            lv_draw_rect_dsc_t fade;
+            lv_draw_rect_dsc_init(&fade);
+            fade.bg_color = lv_color_hex(g_night ? 0x0B1F1C : 0xDDEFEA);
+            fade.bg_opa = LV_OPA_70;
+            const lv_area_t top = {at.x1, at.y1, at.x2, at.y2 - printed};
+            lv_draw_rect(layer, &fade, &top);
+        }
+        if (s.job) {
+            ny = std::max(44, s.bed - printed);
+            nx = kMid;
+        }
+    } else {
+        for (int i = 0; i < (s.job ? kSceneLayers : s.done); ++i) {
+            const bool solid = i < s.done;
+            rect(kMid - kVase[i], s.bed - (i + 1) * kLayerHeight, 2 * kVase[i], solid ? kLayerHeight : kLayerHeight - 2, solid ? 2 : 1,
+                 solid ? (i % 2 ? 0x17A08F : 0x0E8073) : ghost);
+        }
     }
-    const int ny = s.job ? s.bed - s.done * kLayerHeight : 44;
-    const int nx = s.job ? kMid + kVase[std::min(s.done, kSceneLayers - 1)] - 12 : 112;
     rect(15, ny - 30, 122, 5, 0, metal);
     rect(nx - 13, ny - 38, 26, 21, 4, body);
     rect(nx - 7, ny - 17, 14, 6, 1, hot);
@@ -290,8 +426,8 @@ void DrawScene(lv_event_t* e) {
     rect(30, s.bed + 6, 92, 3, 1, s.hot_bed ? kHot : metal);
 }
 
-void PaintScene(int done, bool job, bool extruding, bool hot_nozzle, bool hot_bed) {
-    g_scene = {g_touch ? 156 : 196, done, job, extruding, hot_nozzle, hot_bed};
+void PaintScene(int done, bool job, bool extruding, bool hot_nozzle, bool hot_bed, bool picture) {
+    g_scene = {SceneBed(), done, job, extruding, hot_nozzle, hot_bed, picture};
     lv_obj_t* o = Box(g_body, 0, 0, kSceneWidth, g_touch ? kSceneTouchHeight : DISPLAY_HEIGHT, 0, g_night ? 0x0B1F1C : 0xDDEFEA);
     lv_obj_add_event_cb(o, DrawScene, LV_EVENT_DRAW_MAIN_END, nullptr);
 }
@@ -415,7 +551,8 @@ void PaintStatus(const PrinterData& d, const std::string& doing, const std::stri
     PaintScene(d.state == PrintState::kComplete || last_done       ? kSceneLayers
                : active || d.state == PrintState::kError ? std::clamp(d.percent, 0, 100) * kSceneLayers / 100
                                                          : 0,
-               active || d.state == PrintState::kError, d.state == PrintState::kPrinting, d.nozzle_target > 0, d.bed_target > 0);
+               active || d.state == PrintState::kError, d.state == PrintState::kPrinting, d.nozzle_target > 0, d.bed_target > 0,
+               g_thumb && !d.path.empty() && g_thumb_path == d.path && (counted || d.state == PrintState::kError));
     Text(g_body, 4, g_scene.bed + (g_touch ? 11 : 17), kSceneWidth - 8, &qd_t12, C().muted,
          counted && d.layer >= 0 && d.layers > 0 ? "Lớp " + std::to_string(d.layer) + "/" + std::to_string(d.layers) : d.host,
          LV_TEXT_ALIGN_CENTER);
@@ -1005,7 +1142,7 @@ std::string Key(const PrinterData& d, const std::string& doing, const std::strin
             snprintf(buf, sizeof(buf), "|%d %d %d|%d %d %d|%d %d|%d %d %d %d|", (int)d.access, (int)d.conn,
                      (int)d.state, d.percent, (d.left_s + 30) / 60, d.left_s < 0 ? (d.done_s + 30) / 60 : 0, d.layer,
                      d.layers, d.nozzle, d.nozzle_target, d.bed, d.bed_target);
-            return key + buf + std::to_string(g_finish) + "|" + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + doing + "|" + notice;
+            return key + buf + std::to_string(g_finish) + "|" + std::to_string(g_thumb_gen) + "|" + d.file + "|" + std::to_string(d.last.ended) + d.last.file + "|" + d.host + "|" + d.message + "|" + doing + "|" + notice;
     }
 }
 
@@ -1112,6 +1249,7 @@ void OnTick(lv_timer_t*) {
 
     auto& link = PrinterLink::GetInstance();
     const auto data = link.Get();
+    UpdateThumb();
     // A print began or ended: the tiles change their meaning, so nothing that was pressed before counts.
     if (data.Active() != g_was_active) {
         g_was_active = data.Active();

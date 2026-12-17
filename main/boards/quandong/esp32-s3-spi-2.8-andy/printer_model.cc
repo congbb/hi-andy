@@ -168,6 +168,44 @@ int ParseEstimated(const std::string& text) {
     return Int(Num(Obj(json.root, "result"), "estimated_time", 0), 0, 1e8);
 }
 
+std::string ParseThumbnail(const std::string& text, const std::string& file_path) {
+    constexpr int kWanted = 140, kMaxBytes = 60000;
+    Json json(text);
+    const cJSON* result = Obj(json.root, "result");
+    const cJSON* thumbs = result ? cJSON_GetObjectItemCaseSensitive(result, "thumbnails") : nullptr;
+    if (!cJSON_IsArray(thumbs)) return "";
+    std::string best;
+    int best_w = 0;
+    const cJSON* t = nullptr;
+    cJSON_ArrayForEach(t, thumbs) {
+        const int w = Int(Num(t, "width", 0), 0, 4096), h = Int(Num(t, "height", 0), 0, 4096);
+        const double size = Num(t, "size", 0);
+        const std::string rel = Str(t, "relative_path");
+        if (w < 24 || h < 24 || w > 600 || h > 600 || size > kMaxBytes || rel.empty()) continue;
+        if (rel.size() < 4 || rel.compare(rel.size() - 4, 4, ".png") != 0) continue;   // QOI and JPG pictures exist too
+        const bool better = best.empty() || (best_w < kWanted ? w > best_w : w >= kWanted && w < best_w);
+        if (better) {
+            best = rel;
+            best_w = w;
+        }
+    }
+    if (best.empty()) return "";
+    // relative_path is relative to the folder of the file. Encode each part, keep the slashes.
+    const size_t slash = file_path.rfind('/');
+    const std::string path = (slash == std::string::npos ? "" : file_path.substr(0, slash + 1)) + best;
+    std::string out, part;
+    for (char c : path + "/") {
+        if (c != '/') {
+            part += c;
+            continue;
+        }
+        if (part.empty() || part == "..") return "";
+        out += (out.empty() ? "" : "/") + UrlEncode(part);
+        part.clear();
+    }
+    return out;
+}
+
 bool ParseLastJob(const std::string& text, LastJob* job) {
     Json json(text);
     const cJSON* result = Obj(json.root, "result");

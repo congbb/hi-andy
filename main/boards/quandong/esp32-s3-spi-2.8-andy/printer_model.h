@@ -68,6 +68,9 @@ namespace PrinterModel {
 // Returns false when the text is not a Moonraker status reply (d is left alone).
 bool ParseStatus(const std::string& json, int estimated_s, PrinterData* d);
 int ParseEstimated(const std::string& json);       // /server/files/metadata -> seconds, 0 = unknown
+// /server/files/metadata -> URL path of the slicer's picture of the part, below the gcodes root and already
+// encoded ("Box/.thumbs/Lid-300x300.png"). Picks the smallest one at least 140 pixels wide. "" = none.
+std::string ParseThumbnail(const std::string& json, const std::string& file_path);
 bool ParseLastJob(const std::string& json, LastJob* job);   // /server/history/list, false = not a valid reply
 bool IsMoonraker(const std::string& json);         // /server/info reply
 std::string ParseHostname(const std::string& json);   // /printer/info -> "biqu01", "" = unknown

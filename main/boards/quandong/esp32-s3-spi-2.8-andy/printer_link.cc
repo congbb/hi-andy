@@ -416,6 +416,30 @@ int PrinterLink::Fetch(const char* method, const std::string& url, int timeout_m
     return status ? *status : 0;
 }
 
+// The picture is a few kilobytes, read once per file. A file without one, or one that fails three times,
+// keeps the drawn part.
+void PrinterLink::FetchThumbnail(const std::string& base, const std::string& path) {
+    std::string png;
+    int code = 0;
+    if (!thumb_url_.empty()) {
+        code = Fetch("GET", base + "/server/files/gcodes/" + thumb_url_, 5000, 65536, &png);
+        if (code == 0 && ++thumb_failures_ < 3) return;   // try again at the next poll
+    }
+    thumb_tried_ = path;
+    thumb_failures_ = 0;
+    const bool good = code == 200 && png.size() > 8 && png.size() < 65536 && png.compare(0, 4, "\x89PNG") == 0;
+    ESP_LOGI(TAG, "Thumbnail of %s: %s (%u bytes)", path.c_str(), good ? "ok" : "none", (unsigned)png.size());
+    std::lock_guard<std::mutex> lock(mutex_);
+    thumb_path_ = path;
+    thumb_ = good ? std::make_shared<const std::string>(std::move(png)) : nullptr;
+}
+
+std::shared_ptr<const std::string> PrinterLink::Thumbnail(std::string* path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (path) *path = thumb_path_;
+    return thumb_;
+}
+
 void PrinterLink::UpdatePhonePage() {
     bool wanted;
     {
@@ -488,8 +512,10 @@ void PrinterLink::Poll(const std::string& host) {
     next.host = host;
     next.access = PrinterAccess::kAllowed;
     bool parsed = status == 200 && PrinterModel::ParseStatus(body, 0, &next);
-    if (parsed && next.Active()) {
-        // The slicer's estimate, asked once per file.
+    // Also once the print is over: the page keeps showing the finished part.
+    const bool has_job = parsed && !next.path.empty() && (next.Active() || next.state == PrintState::kComplete);
+    if (has_job) {
+        // The slicer's estimate and picture, asked once per file.
         if (estimated_for_ != next.path) {
             std::string meta;
             const int code = Fetch("GET", base + "/server/files/metadata?filename=" + PrinterModel::UrlEncode(next.path),
@@ -497,9 +523,11 @@ void PrinterLink::Poll(const std::string& host) {
             if (code != 0) {
                 estimated_for_ = next.path;
                 estimated_s_ = code == 200 ? PrinterModel::ParseEstimated(meta) : 0;
+                thumb_url_ = code == 200 ? PrinterModel::ParseThumbnail(meta, next.path) : "";
             }
         }
-        PrinterModel::ParseStatus(body, estimated_for_ == next.path ? estimated_s_ : 0, &next);
+        if (next.Active()) PrinterModel::ParseStatus(body, estimated_for_ == next.path ? estimated_s_ : 0, &next);
+        if (estimated_for_ == next.path && thumb_tried_ != next.path) FetchThumbnail(base, next.path);
     } else if (!parsed) {
         next.conn = status == 401 || status == 403 ? PrinterConn::kDenied
                     : status != 0                  ? PrinterConn::kNotReady
