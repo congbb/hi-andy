@@ -302,8 +302,8 @@ std::string Sentence(const PrinterData& d, time_t now) {
     if (d.access == PrinterAccess::kUnknown) return "Đang kiểm tra kích hoạt VIP, lát nữa hỏi lại.";
     switch (d.conn) {
         case PrinterConn::kNone:
-            return "Chưa cài địa chỉ máy in. Người dùng bấm giữ màn hình chờ, chọn Máy in 3D để tìm máy in, "
-                   "hoặc nhập IP ở trang cấu hình WiFi.";
+            return "Mạch chưa kết nối máy in nào. Muốn dùng thì mở trang máy in (nói 'mở trang máy in') rồi chọn "
+                   "Tìm máy in, hoặc nhập IP ở trang cấu hình WiFi.";
         case PrinterConn::kConnecting:
             return "Đang kết nối máy in, lát nữa hỏi lại.";
         case PrinterConn::kOffline:

@@ -833,6 +833,7 @@ void PrinterLink::RegisterMcpTools() {
         "result in one short sentence.",
         PropertyList({Property("action", kPropertyTypeString), Property("confirmed", kPropertyTypeBoolean, false)}),
         [](const PropertyList& p) -> ToolResult {
+            if (!GetInstance().Configured()) return PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
             auto& link = GetInstance();
             const auto action = p["action"].value<std::string>();
             if (action == "emergency_stop") {
@@ -868,6 +869,7 @@ void PrinterLink::RegisterMcpTools() {
         "tell the user the reason and the limit.",
         PropertyList({Property("target", kPropertyTypeString), Property("value", kPropertyTypeInteger)}),
         [](const PropertyList& p) -> ToolResult {
+            if (!GetInstance().Configured()) return PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
             auto& link = GetInstance();
             if (const std::string why = link.Set(p["target"].value<std::string>(), p["value"].value<int>()); !why.empty()) return why;
             PrinterView::Open();
@@ -880,6 +882,7 @@ void PrinterLink::RegisterMcpTools() {
         "'in lai lan nua', 'in lai cai cu'. Always call it first without confirmed.",
         PropertyList({Property("file", kPropertyTypeString, std::string("")), Property("confirmed", kPropertyTypeBoolean, false)}),
         [](const PropertyList& p) -> ToolResult {
+            if (!GetInstance().Configured()) return PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
             auto& link = GetInstance();
             const auto data = link.Get();
             const auto spoken = p["file"].value<std::string>();
@@ -919,6 +922,7 @@ void PrinterLink::RegisterMcpTools() {
         "Names of files on the 3D printer, newest first. Use when the user asks which files can be printed. search: "
         "words from the name, or empty for the newest ones.",
         PropertyList({Property("search", kPropertyTypeString, std::string(""))}), [](const PropertyList& p) -> ToolResult {
+            if (!GetInstance().Configured()) return PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
             const auto data = GetInstance().Get();
             if (data.conn != PrinterConn::kOnline || data.access != PrinterAccess::kAllowed) return PrinterModel::Sentence(data, time(nullptr));
             std::string names;
@@ -931,7 +935,7 @@ void PrinterLink::RegisterMcpTools() {
                 "'mo hinh dau in dang chay'. page = 'control': the page with buttons, only when the user says 'dieu khien': "
                 "'mo trang dieu khien may in'.",
                 PropertyList({Property("page", kPropertyTypeString, std::string("progress"))}), [](const PropertyList& p) -> ToolResult {
-                    if (p["page"].value<std::string>() == "control") {
+                    if (p["page"].value<std::string>() == "control" && GetInstance().Configured()) {
                         const auto data = GetInstance().Get();
                         PrinterView::OpenControl();
                         if (data.access != PrinterAccess::kAllowed || data.conn != PrinterConn::kOnline) {
@@ -940,6 +944,9 @@ void PrinterLink::RegisterMcpTools() {
                         return std::string("Đã mở trang điều khiển máy in.");
                     }
                     PrinterView::OpenStatus();
+                    if (!GetInstance().Configured()) {
+                        return "Đã mở trang máy in. " + PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
+                    }
                     return std::string("Đã mở trang tiến trình máy in.");
                 });
     mcp.AddTool(

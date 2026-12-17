@@ -862,12 +862,16 @@ void PaintForget(const PrinterData& d) {
 }
 
 void PaintFind(const PrinterLink::Scan& scan) {
-    Header("Tìm máy in", scan.running ? "Đang tìm " + std::to_string(scan.percent) + "%" : "", kAmber);
+    Header("Tìm máy in",
+           scan.running         ? "Đang tìm " + std::to_string(scan.percent) + "%"
+           : scan.found.empty() ? ""
+                                : std::string("Chạm để chọn"),
+           scan.running ? kAmber : kGreen);
     Bar(16, 42, 288, 6, scan.percent, kGreen);
     int y = 58;
     for (int i = 0; i < static_cast<int>(scan.found.size()) && i < kMaxRows; ++i) {
         const auto& f = scan.found[i];
-        std::string text = f.host;
+        std::string text = "Kết nối " + f.host;
         if (f.denied) {
             text += " · cần cấp quyền";
         } else if (!f.name.empty()) {
