@@ -868,9 +868,9 @@ void PaintFind(const PrinterLink::Scan& scan) {
     Header("Tìm máy in",
            scan.running         ? "Đang tìm " + std::to_string(scan.percent) + "%"
            : scan.found.empty() ? ""
-                                : std::string("Chạm để chọn"),
+                                : std::string(g_touch ? "Chạm để chọn" : "Giữ BOOT để chọn"),
            scan.running ? kAmber : kGreen);
-    Bar(16, 42, 288, 6, scan.percent, kGreen);
+    Bar(16, 42, 288, 6, scan.percent, scan.running ? kAmber : kGreen);
     int y = 58;
     for (int i = 0; i < static_cast<int>(scan.found.size()) && i < kMaxRows; ++i) {
         const auto& f = scan.found[i];
@@ -887,7 +887,11 @@ void PaintFind(const PrinterLink::Scan& scan) {
         }
         y += 43;
     }
-    if (scan.found.empty()) {
+    if (scan.found.empty() && scan.running) {
+        Text(g_body, 16, 64, 288, &qd_b20, kAmber, "Đang dò máy in... " + std::to_string(scan.percent) + "%");
+        Text(g_body, 16, 96, 288, &qd_t16, C().muted, "Mất khoảng nửa phút. Hãy bật máy in, để cùng mạng WiFi với thiết bị.",
+             LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    } else if (scan.found.empty()) {
         const std::string text = scan.running          ? "Đang dò mạng WiFi này, mất khoảng nửa phút. Hãy bật máy in."
                                  : scan.error.empty() ? "Không thấy máy in Klipper nào. Kiểm tra máy đã bật và cùng "
                                                         "mạng WiFi, hoặc nhập IP bằng tay."
@@ -974,9 +978,13 @@ void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::
         } else {
             Text(g_body, 16, 44, 142, &qd_t16, C().text, "Dùng điện thoại cùng WiFi quét mã", LV_TEXT_ALIGN_LEFT,
                  LV_LABEL_LONG_WRAP);
-            Text(g_body, 16, 116, 142, &qd_t12, C().muted,
-                 scan.running ? "Đang tìm máy in " + std::to_string(scan.percent / 10 * 10) + "%"
-                              : "Tìm thấy " + std::to_string(scan.found.size()) + " máy in");
+            if (scan.running) {
+                Text(g_body, 16, 102, 142, &qd_b20, kAmber, "Đang dò " + std::to_string(scan.percent / 10 * 10) + "%");
+                Bar(16, 129, 136, 7, scan.percent, kAmber);
+            } else {
+                Text(g_body, 16, 108, 142, &qd_t16, scan.found.empty() ? C().muted : kGreen,
+                     scan.found.empty() ? "Chưa thấy máy in" : "Tìm thấy " + std::to_string(scan.found.size()) + " máy in");
+            }
         }
         Text(g_body, 16, 142, 142, &qd_t12, C().muted, "Hoặc mở Chrome, gõ:");
     }
