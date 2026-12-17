@@ -1,4 +1,4 @@
-// Xiaozhi Cloud logo with the flag, 26x24, BGRA. Rendered from bonion-theme/brand/logo-bonion-b-co.svg.
+// Bonion Cloud logo with the flag, 26x24, BGRA. Rendered from bonion-theme/brand/logo-bonion-b-co.svg.
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
 #include "lvgl.h"
 #else

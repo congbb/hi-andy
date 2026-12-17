@@ -243,7 +243,7 @@ void Build() {
     lv_image_set_src(logo, &qd_logo);
     lv_obj_set_pos(logo, 143, 2);
     // The letters and the battery are both 12 px high, on rows 8..19, level with the middle of the logo.
-    g_brand = Label(g_root, &qd_t16, R_TEXT, "Xiaozhi Cloud");
+    g_brand = Label(g_root, &qd_t16, R_TEXT, "Bonion Cloud");
     lv_obj_set_pos(g_brand, 173, 1);
     g_status = Label(g_root, &qd_t12, R_MUTED);
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_DOT);
