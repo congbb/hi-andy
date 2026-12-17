@@ -81,6 +81,7 @@ enum Action {
     kActMachine,     // page with: change printer / forget printer
     kActAskForget,
     kActForget,
+    kActPhone,       // the QR code page (boards without touch)
     kActMoveKeys = 60,  // + X- X+ Y- Y+ Z- Z+ retract extrude
     kActKey = 100,      // + character
     kActPick = 1000,    // + index in the scan result
@@ -106,7 +107,8 @@ std::atomic<bool> g_stop_watch{false};       // BOOT opened the control page and
 constexpr uint32_t kHoldMs = 700;
 constexpr uint32_t kLongMs = 1900;         // the board's long press (2 s) comes next
 std::atomic<bool> g_control_req{false};
-std::atomic<bool> g_machine_req{false};    // BOOT held while the printer is offline: change or forget it
+std::atomic<bool> g_machine_req{false};
+std::atomic<bool> g_list_req{false};       // BOOT held on the QR page after a scan: pick a printer on the board itself    // BOOT held while the printer is offline: change or forget it
 std::atomic<bool> g_status_req{false};
 std::atomic<bool> g_key_page{false};       // such a page is on the screen
 std::atomic<bool> g_press_keys{false};     // the last press of BOOT began on it
@@ -877,7 +879,11 @@ void PaintFind(const PrinterLink::Scan& scan) {
         } else if (!f.name.empty()) {
             text += " · " + f.name;
         }
-        Button(16, y, 288, 38, text, kActPick + i, i == 0 ? Look::kMain : Look::kPlain);
+        if (g_touch) {
+            Button(16, y, 288, 38, text, kActPick + i, i == 0 ? Look::kMain : Look::kPlain);
+        } else {
+            Tile(16, y, 288, 38, "", text, kActPick + i, i == 0 ? Tone::kMain : Tone::kPlain);
+        }
         y += 43;
     }
     if (scan.found.empty()) {
@@ -886,6 +892,12 @@ void PaintFind(const PrinterLink::Scan& scan) {
                                                         "mạng WiFi, hoặc nhập IP bằng tay."
                                                       : scan.error;
         Text(g_body, 16, 70, 288, &qd_t16, C().muted, text, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_WRAP);
+    }
+    if (!g_touch) {
+        Tile(16, 190, 92, 40, "", "Tìm lại", kActRescan);
+        Tile(114, 190, 92, 40, "", "Điện thoại", kActPhone);
+        Tile(212, 190, 92, 40, "", "Đóng", kActClose);
+        return;
     }
     if (scan.running) {
         Button(16, 190, 184, 40, "Nhập IP", kActType);
@@ -970,7 +982,9 @@ void PaintPhone(const PrinterData& d, const PrinterLink::Scan& scan, const std::
     if (!url.empty()) {
         Text(g_body, 16, 190, 288, &qd_b20, C().text, url.substr(7));
     }
-    Text(g_body, 16, 218, 288, &qd_t12, C().muted, "BOOT: bấm để đóng");
+    Text(g_body, 16, 218, 288, &qd_t12, C().muted,
+         !scan.running && !scan.found.empty() && !g_phone_saved ? "BOOT: bấm để đóng, giữ để chọn trên màn hình"
+                                                                 : "BOOT: bấm để đóng");
 }
 
 // ---- behaviour -----------------------------------------------------------------------------------
@@ -990,7 +1004,7 @@ bool KeyPage(Page page) {
            page == Page::kConfirm;
 }
 
-bool NavPage(Page page) { return KeyPage(page) || page == Page::kMachine || page == Page::kForget; }
+bool NavPage(Page page) { return KeyPage(page) || page == Page::kMachine || page == Page::kForget || page == Page::kFind; }
 
 void DoClose() {
     if (!g_open) return;
@@ -1124,6 +1138,7 @@ void Handle(int action) {
             GoTo(g_page == Page::kType ? Page::kFind : KeyPage(g_page) && g_page != Page::kControl ? Page::kControl : Page::kStatus);
             break;
         case kActMachine: GoTo(Page::kMachine); break;
+        case kActPhone: DoPhone(); break;
         case kActAskForget: GoTo(Page::kForget); break;
         case kActForget:
             link.SaveHost("");
@@ -1190,7 +1205,8 @@ std::string Key(const PrinterData& d, const std::string& doing, const std::strin
     std::string key = std::to_string(static_cast<int>(g_page)) + (g_night ? "n" : "d");
     switch (g_page) {
         case Page::kFind:
-            return key + std::to_string(scan.percent) + (scan.running ? "r" : "s") + std::to_string(scan.found.size());
+            return key + std::to_string(scan.percent) + (scan.running ? "r" : "s") + std::to_string(scan.found.size()) + "|" +
+                   std::to_string(g_focus) + (g_armed ? "a" : "-");
         case Page::kPhone:
             return key + url + "|" + std::to_string(scan.percent / 10) + (scan.running ? "r" : "s") +
                    std::to_string(scan.found.size()) + "|" + (g_phone_saved ? d.host : "");
@@ -1255,6 +1271,13 @@ void Show(bool show) {
 void OnTick(lv_timer_t*) {
     if (g_open_req.exchange(false)) DoOpen();
     if (g_close_req.exchange(false)) DoClose();
+    if (g_list_req.exchange(false) && g_page == Page::kPhone && !g_phone_saved &&
+        !PrinterLink::GetInstance().GetScan().found.empty()) {
+        GoTo(Page::kFind);
+        g_phone_req = false;
+        g_machine_req = false;
+        g_control_req = false;
+    }
     if (g_phone_req.exchange(false)) DoPhone();
     if (g_machine_req.exchange(false) && g_open) GoTo(Page::kMachine);
     if (g_status_req.exchange(false)) {     // asked for by name: leaves the control page, unlike DoOpen()
@@ -1466,6 +1489,7 @@ bool HandleBootLong() {
     if (!g_shown.load() || g_touch) return false;
     if (g_key_page.load()) return true;
     const auto data = PrinterLink::GetInstance().Get();
+    g_list_req = true;       // only acts on the QR page with printers found
     if (data.conn == PrinterConn::kOnline && data.access == PrinterAccess::kAllowed) {
         g_control_req = true;
     } else if (data.conn == PrinterConn::kNone) {
