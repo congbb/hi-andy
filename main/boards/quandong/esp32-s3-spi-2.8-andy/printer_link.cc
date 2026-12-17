@@ -847,15 +847,21 @@ void PrinterLink::RegisterMcpTools() {
         });
     mcp.AddTool(
         "self.printer.print",
-        "Start a print from a file that is already on the 3D printer. file: the name the user said, or empty for the "
-        "last print ('in lai ban vua roi', 'in lai lan nua'). Always call it first without confirmed.",
+        "Start a print from a file that is already on the 3D printer. file: only a file name the user said; leave it "
+        "EMPTY (\"\") to print the last print again when the user says 'in lai ban vua roi', 'in lai ban gan nhat', "
+        "'in lai lan nua', 'in lai cai cu'. Always call it first without confirmed.",
         PropertyList({Property("file", kPropertyTypeString, std::string("")), Property("confirmed", kPropertyTypeBoolean, false)}),
         [](const PropertyList& p) -> ToolResult {
             auto& link = GetInstance();
             const auto data = link.Get();
             const auto spoken = p["file"].value<std::string>();
             std::string path;
-            if (PrinterModel::Fold(spoken).empty()) {
+            // The model sometimes puts the sentence itself ("in lai ban vua roi") in file: that means the last print.
+            const std::string folded = PrinterModel::Fold(spoken);
+            const bool again = folded.find("inlai") != std::string::npos || folded.find("gannhat") != std::string::npos ||
+                               folded.find("vuaroi") != std::string::npos || folded.find("lantruoc") != std::string::npos ||
+                               folded.find("lannua") != std::string::npos;
+            if (folded.empty() || (again && link.Find(spoken, 1).empty())) {
                 if (data.conn == PrinterConn::kOnline && !data.last.path.empty() && !data.last.exists) {
                     return "File " + data.last.file + " không còn trên máy in.";
                 }
