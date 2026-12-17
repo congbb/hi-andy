@@ -12,7 +12,7 @@
 1. Cắm mạch vào máy tính bằng cáp USB-C (loại có truyền dữ liệu).
 2. Mở https://espressif.github.io/esptool-js/ bằng Chrome/Edge → Connect → chọn cổng USB.
 3. Flash Address: `0x0`, chọn file `hi-andy-quandong-2.8-FULL.bin` → Program.
-4. Xong nhấn nút RESET trên mạch, kết nối Wi‑Fi theo hướng dẫn trên màn hình (hotspot `Xiaozhi-...`).
+4. Xong nhấn nút RESET trên mạch, kết nối Wi‑Fi theo hướng dẫn trên màn hình (hotspot `BonBox-...`).
 
 ## Bước 3 – Phát ra loa Bluetooth qua điện thoại
 1. Trong repo GitHub: Settings → Pages → Source: "Deploy from a branch" → Branch `main`, thư mục `/docs` → Save.
