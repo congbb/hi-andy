@@ -47,6 +47,12 @@ public:
      * This function returns immediately. Network events are notified through the callback set by SetNetworkEventCallback().
      */
     virtual void StartNetwork() override;
+
+    /**
+     * Name of the configuration hotspot ("<prefix>-XXXX") and of the DHCP hostname. A board may give
+     * its own product name.
+     */
+    virtual std::string GetWifiSsidPrefix() const { return "Xiaozhi"; }
     
     virtual NetworkInterface* GetNetwork() override;
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) override;

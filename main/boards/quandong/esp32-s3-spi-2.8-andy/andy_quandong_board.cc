@@ -519,6 +519,9 @@ private:
     }
 
 public:
+    // Configuration hotspot "BonBox-XXXX" and the name the router shows.
+    std::string GetWifiSsidPrefix() const override { return "BonBox"; }
+
     AndyQuandongBoard() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeI2c();
         InitializeSpi();
