@@ -886,10 +886,11 @@ void PrinterLink::RegisterMcpTools() {
         [](const PropertyList&) -> ToolResult { return PrinterModel::Sentence(GetInstance().Get(), time(nullptr)); });
     mcp.AddTool(
         "self.printer.control",
-        "Control the 3D printer. action: pause ('tam dung in'), resume ('in tiep'), cancel ('huy in'), home ('ve goc'), "
-        "cooldown ('tat nhiet', turns off nozzle and bed), motors_off ('tat dong co'), restart ('khoi dong lai may in', "
-        "also after an emergency stop), emergency_stop ('dung khan cap', at once, never ask back). Tell the user the "
-        "result in one short sentence.",
+        "Control the 3D printer. action: pause ('tam dung in'), resume ('in tiep'), cancel ('huy in', also 'dung in', "
+        "'ngung in', 'ngung ban in', 'stop'), home ('ve goc'), cooldown ('tat nhiet', turns off nozzle and bed), "
+        "motors_off ('tat dong co'), restart ('khoi dong lai may in', also after an emergency stop), emergency_stop ONLY "
+        "when the user says 'khan cap' (e.g. 'dung khan cap'): at once, never ask back. Tell the user the result in one "
+        "short sentence.",
         PropertyList({Property("action", kPropertyTypeString), Property("confirmed", kPropertyTypeBoolean, false)}),
         [](const PropertyList& p) -> ToolResult {
             if (!GetInstance().Configured()) return PrinterModel::Sentence(GetInstance().Get(), time(nullptr));
