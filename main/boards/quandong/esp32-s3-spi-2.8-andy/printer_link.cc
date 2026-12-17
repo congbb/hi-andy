@@ -794,7 +794,7 @@ void PrinterLink::RegisterMcpTools() {
         "Status of the user's 3D printer: progress, time left, layer, temperatures, and the last print (file, result, "
         "when it ended, how long it took), also after the printer was restarted. Use when the user asks about the 3D "
         "printer, e.g. 'may in toi dau roi', 'con bao lau in xong', 'ban in vua xong la gi', 'lan in truoc the nao'. "
-        "Answer in 1-2 short sentences.",
+        "Answer in 1-2 short sentences. To open a page or screen ('mo trang', 'mo man hinh') use self.printer.show.",
         PropertyList(),
         [](const PropertyList&) -> ToolResult { return PrinterModel::Sentence(GetInstance().Get(), time(nullptr)); });
     mcp.AddTool(
@@ -892,10 +892,12 @@ void PrinterLink::RegisterMcpTools() {
             return names.empty() ? std::string("Không thấy file nào.") : "Các file: " + names + ".";
         });
     mcp.AddTool("self.printer.show",
-                "Open the 3D printer page on the screen. Use when the user says 'mo man hinh may in', 'xem may in'. "
-                "control = true opens the page with the buttons: 'mo trang dieu khien may in'.",
-                PropertyList({Property("control", kPropertyTypeBoolean, false)}), [](const PropertyList& p) -> ToolResult {
-                    if (p["control"].value<bool>()) {
+                "Open a 3D printer page on the screen. page = 'progress' (default): the picture of the print with percent, "
+                "layers and time left: 'mo man hinh may in', 'xem may in', 'mo trang tien trinh', 'mo man hinh tien do', "
+                "'mo hinh dau in dang chay'. page = 'control': the page with buttons, only when the user says 'dieu khien': "
+                "'mo trang dieu khien may in'.",
+                PropertyList({Property("page", kPropertyTypeString, std::string("progress"))}), [](const PropertyList& p) -> ToolResult {
+                    if (p["page"].value<std::string>() == "control") {
                         const auto data = GetInstance().Get();
                         PrinterView::OpenControl();
                         if (data.access != PrinterAccess::kAllowed || data.conn != PrinterConn::kOnline) {
@@ -903,7 +905,7 @@ void PrinterLink::RegisterMcpTools() {
                         }
                         return std::string("Đã mở trang điều khiển máy in.");
                     }
-                    PrinterView::Open();
-                    return std::string("Đã mở màn hình máy in.");
+                    PrinterView::OpenStatus();
+                    return std::string("Đã mở trang tiến trình máy in.");
                 });
 }

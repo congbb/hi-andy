@@ -8,6 +8,7 @@ namespace PrinterView {
 
 void Init(bool has_touch);   // with the LVGL lock held, after the display exists
 void Open();                 // any task
+void OpenStatus();           // any task: the progress page, also when the control page is open
 void OpenControl();          // any task: the control page, or the status page while there is no printer
 void Close();                // any task
 // Boards without touch: BOOT click closes the page, BOOT held opens the control page, or the QR code to choose

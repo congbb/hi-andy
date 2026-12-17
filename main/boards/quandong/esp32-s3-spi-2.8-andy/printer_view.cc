@@ -99,6 +99,7 @@ std::atomic<bool> g_stop_watch{false};       // BOOT opened the control page and
 constexpr uint32_t kHoldMs = 700;
 constexpr uint32_t kLongMs = 1900;         // the board's long press (2 s) comes next
 std::atomic<bool> g_control_req{false};
+std::atomic<bool> g_status_req{false};
 std::atomic<bool> g_key_page{false};       // such a page is on the screen
 std::atomic<bool> g_press_keys{false};     // the last press of BOOT began on it
 std::atomic<uint32_t> g_press_at{0};       // 0 = not pressed
@@ -1044,6 +1045,10 @@ void OnTick(lv_timer_t*) {
     if (g_open_req.exchange(false)) DoOpen();
     if (g_close_req.exchange(false)) DoClose();
     if (g_phone_req.exchange(false)) DoPhone();
+    if (g_status_req.exchange(false)) {     // asked for by name: leaves the control page, unlike DoOpen()
+        if (g_open && KeyPage(g_page)) GoTo(Page::kStatus);
+        if (g_page != Page::kStop) DoOpen();
+    }
     if (g_control_req.exchange(false)) {
         if (!g_open) DoOpen();
         const auto d = PrinterLink::GetInstance().Get();
@@ -1195,7 +1200,15 @@ void Init(bool has_touch) {
 
 void Open() { g_open_req = true; }
 
-void OpenControl() { g_control_req = true; }
+void OpenControl() {
+    g_status_req = false;
+    g_control_req = true;
+}
+
+void OpenStatus() {
+    g_control_req = false;
+    g_status_req = true;
+}
 
 void Close() { g_close_req = true; }
 
