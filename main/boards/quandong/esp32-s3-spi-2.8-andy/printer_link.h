@@ -127,6 +127,7 @@ private:
     int thumb_failures_ = 0;
     bool history_due_ = true;      // the last job may have changed since it was read
     std::string history_for_;      // printer it was read from
+    std::atomic<bool> history_reset_{false};   // a printer was saved (also the same one again): read the last job anew
     bool limits_due_ = true;
     bool files_due_ = true;
     int64_t next_files_ = 0;

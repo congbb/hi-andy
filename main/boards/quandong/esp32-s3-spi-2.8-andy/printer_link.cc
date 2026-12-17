@@ -174,6 +174,7 @@ bool PrinterLink::SaveHost(const std::string& text) {
         ring_wanted_ = false;
         poll_now_ = true;
     }
+    history_reset_ = true;
     ++saves_;
     if (!host.empty()) {
         Application::GetInstance().Schedule([]() {
@@ -593,6 +594,7 @@ void PrinterLink::Poll(const std::string& host) {
     // The last job: read when the printer comes back, after each print and until its record is closed.
     bool have_last = false;
     LastJob last;
+    if (history_reset_.exchange(false)) history_for_.clear();   // SaveHost() wiped data_.last
     if (history_for_ != host || !parsed || next.conn != PrinterConn::kOnline || next.Active()) history_due_ = true;
     history_for_ = host;
     if (history_due_ && parsed && next.conn == PrinterConn::kOnline && !next.Active()) {
