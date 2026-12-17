@@ -175,7 +175,14 @@ bool PrinterLink::SaveHost(const std::string& text) {
         poll_now_ = true;
     }
     ++saves_;
-    if (!host.empty()) Application::GetInstance().Schedule([]() { RegisterMcpTools(); });
+    if (!host.empty()) {
+        Application::GetInstance().Schedule([]() {
+            RegisterMcpTools();
+            // The server reads the tool list once per session: ask it to read it again, so the printer tools
+            // work right after "ket noi may in" in the same conversation.
+            Application::GetInstance().SendMcpMessage(R"({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})");
+        });
+    }
     return true;
 }
 
