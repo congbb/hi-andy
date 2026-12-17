@@ -942,4 +942,23 @@ void PrinterLink::RegisterMcpTools() {
                     PrinterView::OpenStatus();
                     return std::string("Đã mở trang tiến trình máy in.");
                 });
+    mcp.AddTool(
+        "self.printer.forget",
+        "Disconnect the 3D printer from this device and forget it (removes the saved printer IP). Use when the user "
+        "says e.g. 'go may in', 'ngat ket noi may in', 'xoa may in', 'quen may in', 'bo ket noi may in'. The printer "
+        "itself keeps running. Needs a second yes: first call without confirmed, ask the user, then call again with "
+        "confirmed=true only if the user agrees.",
+        PropertyList({Property("confirmed", kPropertyTypeBoolean, false)}),
+        [](const PropertyList& p) -> ToolResult {
+            auto& link = GetInstance();
+            if (!link.Configured()) return std::string("Mạch chưa kết nối máy in nào.");
+            const auto data = link.Get();
+            const std::string ask = AskFirst("forget " + data.host, p["confirmed"].value<bool>(),
+                                             "gỡ máy in " + data.host + " khỏi mạch phải không?" +
+                                                 (data.Active() ? " Máy in vẫn in tiếp, nhưng mạch sẽ không theo dõi nữa." : "") +
+                                                 " Muốn dùng lại phải tìm hoặc nhập IP máy in lại.");
+            if (!ask.empty()) return ask;
+            link.SaveHost("");
+            return std::string("Đã gỡ máy in khỏi mạch. Muốn kết nối lại, mở trang máy in và chọn Tìm máy in.");
+        });
 }
