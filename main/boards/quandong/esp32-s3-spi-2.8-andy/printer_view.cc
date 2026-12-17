@@ -108,7 +108,8 @@ constexpr uint32_t kHoldMs = 700;
 constexpr uint32_t kLongMs = 1900;         // the board's long press (2 s) comes next
 std::atomic<bool> g_control_req{false};
 std::atomic<bool> g_machine_req{false};
-std::atomic<bool> g_list_req{false};       // BOOT held on the QR page after a scan: pick a printer on the board itself    // BOOT held while the printer is offline: change or forget it
+std::atomic<bool> g_list_req{false};
+std::atomic<bool> g_find_req{false};       // asked by voice: look for printers       // BOOT held on the QR page after a scan: pick a printer on the board itself    // BOOT held while the printer is offline: change or forget it
 std::atomic<bool> g_status_req{false};
 std::atomic<bool> g_key_page{false};       // such a page is on the screen
 std::atomic<bool> g_press_keys{false};     // the last press of BOOT began on it
@@ -1279,6 +1280,16 @@ void OnTick(lv_timer_t*) {
         g_control_req = false;
     }
     if (g_phone_req.exchange(false)) DoPhone();
+    if (g_find_req.exchange(false)) {
+        if (!g_open) DoOpen();
+        g_auto_phone = false;
+        if (g_touch) {
+            GoTo(Page::kFind);
+        } else if (g_page != Page::kPhone) {
+            DoPhone();
+        }
+        PrinterLink::GetInstance().StartScan();
+    }
     if (g_machine_req.exchange(false) && g_open) GoTo(Page::kMachine);
     if (g_status_req.exchange(false)) {     // asked for by name: leaves the control page, unlike DoOpen()
         if (g_open && KeyPage(g_page)) GoTo(Page::kStatus);
@@ -1447,6 +1458,12 @@ void OpenControl() {
 void OpenStatus() {
     g_control_req = false;
     g_status_req = true;
+}
+
+void OpenFind() {
+    g_control_req = false;
+    g_status_req = false;
+    g_find_req = true;
 }
 
 void Close() { g_close_req = true; }

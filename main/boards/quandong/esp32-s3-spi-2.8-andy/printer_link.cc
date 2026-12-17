@@ -73,6 +73,55 @@ PrinterLink& PrinterLink::GetInstance() {
     return instance;
 }
 
+// Always there, also before a printer is chosen: find one and connect to it by voice.
+static void RegisterFindTools() {
+    auto& mcp = McpServer::GetInstance();
+    mcp.AddTool(
+        "self.printer.find",
+        "Look for 3D printers (Klipper / Moonraker) on this Wi-Fi and show them on the screen. Use when the user says "
+        "e.g. 'tim may in', 'do may in', 'do tim may in', 'chon may in', 'ket noi may in moi'. It takes about half a "
+        "minute; then call self.printer.connect.",
+        PropertyList(), [](const PropertyList&) -> ToolResult {
+            PrinterView::OpenFind();
+            return std::string("Đang dò máy in trong mạng WiFi, mất khoảng nửa phút. Dò xong, người dùng nói "
+                               "'kết nối máy in' hoặc chọn trên màn hình.");
+        });
+    mcp.AddTool(
+        "self.printer.connect",
+        "Connect this device to a 3D printer. host: the printer's IP if the user says one (e.g. 192.168.1.50), "
+        "otherwise empty to use the printer that self.printer.find found. Use for 'ket noi may in', 'noi voi may in', "
+        "'chon may in do', 'dung may in 192.168.1.50'.",
+        PropertyList({Property("host", kPropertyTypeString, std::string(""))}), [](const PropertyList& p) -> ToolResult {
+            auto& link = PrinterLink::GetInstance();
+            std::string host = p["host"].value<std::string>();
+            std::string name;
+            if (host.empty()) {
+                const auto scan = link.GetScan();
+                if (scan.running) {
+                    return "Đang dò máy in (" + std::to_string(scan.percent) + "%), đợi dò xong rồi gọi lại công cụ này.";
+                }
+                if (scan.found.empty()) {
+                    return std::string("Chưa tìm thấy máy in nào. Nhắc người dùng bật máy in, cùng mạng WiFi với "
+                                       "thiết bị, rồi nói 'tìm máy in' để dò lại; hoặc đọc IP của máy in.");
+                }
+                if (scan.found.size() > 1) {
+                    std::string list;
+                    for (const auto& f : scan.found) list += (list.empty() ? "" : ", ") + f.host + (f.name.empty() ? "" : " (" + f.name + ")");
+                    return "Tìm thấy " + std::to_string(scan.found.size()) + " máy in: " + list +
+                           ". Hỏi người dùng chọn máy nào rồi gọi lại với host là IP máy đó.";
+                }
+                host = scan.found[0].host;
+                name = scan.found[0].name;
+            }
+            if (!link.SaveHost(host)) {
+                return std::string("IP không hợp lệ: cần địa chỉ trong mạng nhà, ví dụ 192.168.1.50.");
+            }
+            PrinterView::OpenStatus();
+            return "Đã chọn máy in " + host + (name.empty() ? "" : " (" + name + ")") +
+                   ", mạch đang kết nối, trạng thái hiện trên màn hình.";
+        });
+}
+
 void PrinterLink::Start() {
     if (started_) return;
     started_ = true;
@@ -84,6 +133,7 @@ void PrinterLink::Start() {
     }
     data_.host = host_;
     data_.conn = host_.empty() ? PrinterConn::kNone : PrinterConn::kConnecting;
+    RegisterFindTools();
     if (!host_.empty()) RegisterMcpTools();
     xTaskCreate(TaskEntry, "printer", 10240, this, 2, nullptr);
 }
