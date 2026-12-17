@@ -247,13 +247,16 @@ constexpr int kLayerHeight = 4;
 constexpr uint8_t kVase[kSceneLayers] = {28, 29, 31, 32, 33, 34, 35, 35, 36, 36, 35, 35, 34, 33, 32,
                                          31, 29, 28, 26, 24, 23, 21, 20, 18, 17, 16, 15, 15, 14, 14};
 
-// ---- the slicer's picture of the part, in place of the vase -------------------------------------
-// Decoded once per file into a small buffer of its own: decoding the PNG at each redraw would be slow.
+// ---- the part from the slicer's picture, in place of the vase -----------------------------------
+// Decoded once per file into a small buffer of its own: decoding the PNG at each redraw would be slow. Only
+// its outline is kept: it is painted in layers like the vase (the picture itself looked out of place).
 constexpr int kThumbWidth = 112;
 constexpr int kThumbTop = 46;          // below the parked nozzle
+constexpr int kThumbLayer = 4;         // rows per painted layer, as the vase
 std::shared_ptr<const std::string> g_thumb_png;   // what g_thumb was made from
 std::string g_thumb_path;
 lv_draw_buf_t* g_thumb = nullptr;
+std::vector<uint8_t> g_thumb_alpha;    // the outline, one byte per pixel of g_thumb
 int g_thumb_gen = 0;                   // goes up when g_thumb changes, so the page is rebuilt
 lv_image_dsc_t g_png_dsc;              // the PNG handed to LVGL's decoder
 
@@ -354,8 +357,33 @@ void UpdateThumb() {
     g_thumb_png = png;
     g_thumb_path = path;
     DropThumb();
+    g_thumb_alpha.clear();
     if (png) g_thumb = MakeThumb(*png, kThumbWidth, SceneBed() - kThumbTop);
+    if (g_thumb) {
+        const int w = g_thumb->header.w, h = g_thumb->header.h;
+        g_thumb_alpha.resize(w * h);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const uint8_t a = g_thumb->data[y * g_thumb->header.stride + x * 4 + 3];
+                g_thumb_alpha[y * w + x] = a < 40 ? 0 : a > 128 ? 255 : a;   // crisp edges, faint specks dropped
+            }
+        }
+    }
     ++g_thumb_gen;
+}
+
+// Paints the outline: the printed layers in two greens like the vase, the rest pale.
+void PaintThumb(int printed_rows, uint32_t ghost) {
+    const int w = g_thumb->header.w, h = g_thumb->header.h;
+    for (int y = 0; y < h; ++y) {
+        const int up = h - 1 - y;   // rows from the bed
+        const uint32_t color = up < printed_rows ? ((up / kThumbLayer) % 2 ? 0x17A08F : 0x0E8073) : ghost;
+        uint8_t* row = g_thumb->data + y * g_thumb->header.stride;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* q = row + x * 4;
+            q[0] = color & 0xFF, q[1] = (color >> 8) & 0xFF, q[2] = (color >> 16) & 0xFF, q[3] = g_thumb_alpha[y * w + x];
+        }
+    }
 }
 
 struct Scene {
@@ -393,7 +421,7 @@ void DrawScene(lv_event_t* e) {
     int ny = s.job ? s.bed - s.done * kLayerHeight : 44;
     int nx = s.job ? kMid + kVase[std::min(s.done, kSceneLayers - 1)] - 12 : 112;
     if (s.picture && g_thumb) {
-        // The part stands on the bed; what is not printed yet is faded, the nozzle works at the line between.
+        // The part stands on the bed, the nozzle works on the top printed layer.
         const int w = g_thumb->header.w, h = g_thumb->header.h;
         const lv_area_t at = {box.x1 + kMid - w / 2, box.y1 + s.bed - h, box.x1 + kMid - w / 2 + w - 1, box.y1 + s.bed - 1};
         lv_draw_image_dsc_t img;
@@ -401,14 +429,6 @@ void DrawScene(lv_event_t* e) {
         img.src = g_thumb;
         lv_draw_image(layer, &img, &at);
         const int printed = s.done * h / kSceneLayers;
-        if (printed < h) {
-            lv_draw_rect_dsc_t fade;
-            lv_draw_rect_dsc_init(&fade);
-            fade.bg_color = lv_color_hex(g_night ? 0x0B1F1C : 0xDDEFEA);
-            fade.bg_opa = LV_OPA_70;
-            const lv_area_t top = {at.x1, at.y1, at.x2, at.y2 - printed};
-            lv_draw_rect(layer, &fade, &top);
-        }
         if (s.job) {
             ny = std::max(44, s.bed - printed);
             nx = kMid;
@@ -431,6 +451,10 @@ void DrawScene(lv_event_t* e) {
 
 void PaintScene(int done, bool job, bool extruding, bool hot_nozzle, bool hot_bed, bool picture) {
     g_scene = {SceneBed(), done, job, extruding, hot_nozzle, hot_bed, picture};
+    if (picture && g_thumb) {   // the page is rebuilt when the percent changes, so is the painting
+        PaintThumb(done * static_cast<int>(g_thumb->header.h) / kSceneLayers, g_night ? 0x1C3833 : 0xC3DDD6);
+        lv_image_cache_drop(g_thumb);
+    }
     lv_obj_t* o = Box(g_body, 0, 0, kSceneWidth, g_touch ? kSceneTouchHeight : DISPLAY_HEIGHT, 0, g_night ? 0x0B1F1C : 0xDDEFEA);
     lv_obj_add_event_cb(o, DrawScene, LV_EVENT_DRAW_MAIN_END, nullptr);
 }
