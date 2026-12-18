@@ -238,7 +238,8 @@ void RegisterMcpTools() {
         [](const PropertyList& properties) -> ToolResult {
             const std::string topic = properties["topic"].value<std::string>();
             Show(topic.c_str());
-            const Topic& t = Find(Normalize(topic));
+            const std::string slug = Normalize(topic);
+            const Topic& t = Find(slug);
             const std::string path = t.slug[0] ? std::string(kHost) + "/" + t.slug : std::string(kHost);
             return std::string("The screen shows the guide page '") + t.title + "': " + path;
         });
