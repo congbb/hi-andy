@@ -12,6 +12,7 @@
 #include "home_info.h"
 #include "idle_screen.h"
 #include "media_player.h"
+#include "bontivi.h"
 #include "planner.h"
 #include "printer_link.h"
 #include "printer_view.h"
@@ -333,6 +334,7 @@ private:
             // The server page uses BOOT to change the touch direction while it is open.
             if (IdleScreen::HandleBoot()) return;
             if (PrinterView::HandleBoot()) return;
+            if (BonTivi::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
             if (Planner::GetInstance().Ringing()) {
                 Planner::GetInstance().StopRinging();
@@ -533,11 +535,16 @@ public:
         InitializeBlePhoneAudio();
         InitializeHomeTools();
         MediaPlayer::RegisterMcpTools();
+        BonTivi::RegisterMcpTools();
         Planner::RegisterMcpTools();
         Planner::GetInstance().Start();
         HomeInfo::GetInstance().Start();
         PrinterLink::GetInstance().Start();
         IdleScreen::Init(display_);
+        {
+            DisplayLockGuard lock(display_);
+            BonTivi::Init(touch_ != nullptr, [this]() { WakeScreen(); });
+        }
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);
         InitializePowerSaveTimer();
