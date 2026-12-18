@@ -57,6 +57,8 @@ struct Frame {
 // ---- shared state --------------------------------------------------------------------------------
 std::atomic<int> g_mode{kClosed};
 std::atomic<bool> g_open_req{false}, g_close_req{false};
+// The worker task only exists while BonTivi is open: its 8 KB stack is internal RAM, which this board is short of.
+std::atomic<bool> g_task_alive{false};
 std::atomic<bool> g_voice_open{false};       // opened by voice: close the chat after the reply
 std::atomic<int> g_closed_fd{-1};            // socket closed by the server (page gone)
 std::function<void()> g_wake;
@@ -497,8 +499,11 @@ void Worker(void*) {
 
         const int mode = g_mode.load();
         if (mode == kClosed) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
+            g_task_alive = false;
+            // An Open() that came in just now saw the task alive and did not start a new one: keep going.
+            if (g_open_req.load() && !g_task_alive.exchange(true)) continue;
+            ESP_LOGI(TAG, "Worker stopped");
+            vTaskDelete(nullptr);
         }
         if (g_voice_open.load()) CloseChatAfterReply(chat_ticks, saw_speaking, toggled);
         if (g_closed_fd.exchange(-1) >= 0) EndSession("");
@@ -678,12 +683,23 @@ void Init(bool has_touch, std::function<void()> wake) {
     g_touch = has_touch;
     g_wake = std::move(wake);
     lv_timer_create(OnTick, 10, nullptr);
-    xTaskCreate(Worker, "bontivi", 8192, nullptr, 2, nullptr);
 }
 
-void Open() { g_open_req = true; }
+void Open() {
+    g_close_req = false;   // a Close() left over from when nothing was open must not shut this one
+    g_open_req = true;
+    if (!g_task_alive.exchange(true)) {
+        if (xTaskCreate(Worker, "bontivi", 8192, nullptr, 2, nullptr) != pdPASS) {
+            g_task_alive = false;
+            g_open_req = false;
+            ESP_LOGE(TAG, "Cannot start the worker");
+        }
+    }
+}
 
-void Close() { g_close_req = true; }
+void Close() {
+    if (g_task_alive.load()) g_close_req = true;
+}
 
 bool IsOpen() { return g_mode.load() != kClosed; }
 
