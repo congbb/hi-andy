@@ -373,7 +373,10 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) {
                 bool hit = false;
                 for (int i = 0; i < s_found_n; i++) {
                     if (memcmp(s_found[i].bda, param->read_rmt_name.bda, 6) == 0) {
-                        snprintf(s_found[i].name, sizeof(s_found[i].name), "%s", (char*)param->read_rmt_name.rmt_name);
+                        const char* rn = (const char*)param->read_rmt_name.rmt_name;
+                        const size_t n = strnlen(rn, sizeof(s_found[i].name) - 1);
+                        memcpy(s_found[i].name, rn, n);
+                        s_found[i].name[n] = 0;
                         s_found[i].named = true;
                         copy = s_found[i];
                         hit = true;
