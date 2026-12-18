@@ -4,7 +4,7 @@
 #include <functional>
 
 // BonTivi: "Xem mọi thứ trên màn hình chatbot". A Chrome tab on a computer in the same Wi-Fi is shown on
-// this screen. The web page (bonion.cloud/tivi) captures the tab, scales it to at most 320x240 JPEG frames
+// this screen. The web page (tivi.bonion.cloud) captures the tab, scales it to at most 320x240 JPEG frames
 // and 24 kHz mono Opus packets, and sends them over a WebSocket to ws://<board IP>:8080/bontivi. The board
 // only decodes and shows them; nothing goes through a server.
 //

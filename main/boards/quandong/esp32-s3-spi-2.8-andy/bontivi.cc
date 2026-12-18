@@ -33,7 +33,7 @@ LV_FONT_DECLARE(qd_b20);
 
 namespace {
 
-constexpr const char* kPageUrl = "bonion.cloud/tivi";
+constexpr const char* kPageUrl = "tivi.bonion.cloud";
 constexpr int kMaxW = 320, kMaxH = 240;
 constexpr size_t kMaxMessage = 96 * 1024;   // one JPEG frame; the page stays far below this
 constexpr size_t kMaxVideo = 24;            // ~2 s of frames waiting for their time
@@ -619,7 +619,6 @@ void OnTick(lv_timer_t*) {
         d.header.stride = g_back_w * 2;
         d.data = g_buf[g_front];
         d.data_size = g_back_w * g_back_h * 2;
-        lv_image_cache_drop(&d);
         lv_image_set_src(g_img, &d);
         lv_obj_center(g_img);
         lv_obj_remove_flag(g_img, LV_OBJ_FLAG_HIDDEN);
@@ -662,7 +661,7 @@ void RegisterMcpTools() {
         "computer (Chrome on a laptop or PC in the same Wi-Fi sends the tab here). Use when the user wants to "
         "watch a video, YouTube, a film or TV on the device, or says 'mo BonTivi'. The device cannot find "
         "videos by itself. After opening, tell the user in one short sentence to open Chrome on the computer "
-        "at bonion.cloud/tivi and type the address shown on the screen.",
+        "at tivi.bonion.cloud and type the address shown on the screen.",
         PropertyList(), [](const PropertyList&) -> ToolResult {
             const std::string ip = BoardIp();
             if (ip.empty()) return std::unexpected(std::string("The device is not on Wi-Fi"));
