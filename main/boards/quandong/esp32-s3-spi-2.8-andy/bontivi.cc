@@ -41,6 +41,8 @@ constexpr size_t kMaxAudio = 50;            // 3 s of 60 ms packets
 constexpr int64_t kDelayMs = 300;           // jitter buffer: everything plays this long after it arrives
 constexpr int64_t kAudioOutMs = 150;        // decode queue + I2S: frames wait this much more to match the sound
 constexpr int64_t kLateMs = 400;            // a packet this late moves the clock (Wi-Fi stalled)
+constexpr int64_t kAheadMs = 1500;          // a packet due this far in the future: the clock is wrong, restart it
+constexpr int kStatsEveryMs = 2000;
 constexpr int kWakeEveryMs = 10000;
 constexpr int kStopButtonMs = 3000;
 
@@ -68,7 +70,7 @@ std::deque<Frame> g_video;
 std::deque<std::unique_ptr<AudioStreamPacket>> g_audio;
 bool g_clock_set = false;
 int64_t g_base = 0;                          // local ms when the sender's pts 0 happened
-uint32_t g_frames_in = 0, g_frames_shown = 0, g_frames_dropped = 0;
+std::atomic<uint32_t> g_frames_in{0}, g_frames_shown{0}, g_frames_dropped{0};   // several tasks count
 
 // Decoder output, double buffered: the worker writes the back buffer, the LVGL timer swaps.
 uint8_t* g_buf[2] = {nullptr, nullptr};
@@ -150,8 +152,8 @@ void EndSession(const std::string& why) {
         FreeQueues();
     }
     if (fd >= 0) {
-        ESP_LOGI(TAG, "Session ended: %s (in %lu, shown %lu, dropped %lu)", why.c_str(), (unsigned long)g_frames_in,
-                 (unsigned long)g_frames_shown, (unsigned long)g_frames_dropped);
+        ESP_LOGI(TAG, "Session ended: %s (in %lu, shown %lu, dropped %lu)", why.c_str(), (unsigned long)g_frames_in.load(),
+                 (unsigned long)g_frames_shown.load(), (unsigned long)g_frames_dropped.load());
         if (!why.empty()) QueueSend(fd, Json("stop", why), true);
         Application::GetInstance().GetAudioService().ResetDecoder();
     }
@@ -178,7 +180,9 @@ void OnHello(httpd_req_t* req, int fd) {
         std::lock_guard<std::mutex> lock(g_mu);
         FreeQueues();
         g_client_fd = fd;
-        g_frames_in = g_frames_shown = g_frames_dropped = 0;
+        g_frames_in = 0;
+        g_frames_shown = 0;
+        g_frames_dropped = 0;
     }
     g_voice_open = false;
     g_mode = kPlaying;
@@ -234,6 +238,10 @@ void OnBinary(int fd, uint8_t* data, size_t len) {   // takes data
         if (late > kLateMs) {
             g_base += late;
             ESP_LOGW(TAG, "Stream %lld ms late, moving the clock", (long long)late);
+        } else if (-late > kAheadMs) {
+            // Would wait seconds: the picture would freeze. Start the clock again from this packet.
+            ESP_LOGW(TAG, "Packet %lld ms ahead, restarting the clock", (long long)-late);
+            g_base = now - pts;
         }
     }
     if (kind == 1) {
@@ -446,8 +454,37 @@ void DoClose() {
     ESP_LOGI(TAG, "Closed");
 }
 
+// Every 2 s while playing: what the board really shows, for the page's numbers.
+void SendStats(int64_t now, int64_t& last, uint32_t& last_shown) {
+    if (now - last < kStatsEveryMs) return;
+    const int64_t dt = last ? now - last : kStatsEveryMs;
+    last = now;
+    int fd;
+    size_t vq, aq;
+    int64_t ahead = 0;
+    uint32_t shown, dropped;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        fd = g_client_fd;
+        vq = g_video.size();
+        aq = g_audio.size();
+        if (g_clock_set && !g_video.empty()) ahead = g_base + g_video.back().pts + kDelayMs + kAudioOutMs - now;
+        shown = g_frames_shown.load();
+        dropped = g_frames_dropped.exchange(0);
+    }
+    if (fd < 0) return;
+    if (shown < last_shown) last_shown = 0;   // a new session started counting again
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"t\":\"st\",\"fps\":%.1f,\"drop\":%lu,\"vq\":%u,\"aq\":%u,\"ahead\":%lld}",
+             (shown - last_shown) * 1000.0 / dt, (unsigned long)dropped, (unsigned)vq, (unsigned)aq, (long long)ahead);
+    ESP_LOGI(TAG, "%s", buf);
+    last_shown = shown;
+    QueueSend(fd, buf, false);
+}
+
 void Worker(void*) {
-    int64_t last_wake = 0;
+    int64_t last_wake = 0, last_stats = 0;
+    uint32_t last_shown = 0;
     int chat_ticks = 0;
     bool saw_speaking = false, toggled = false;
     for (;;) {
@@ -472,6 +509,7 @@ void Worker(void*) {
             } else {
                 Pump();
                 const int64_t now = NowMs();
+                SendStats(now, last_stats, last_shown);
                 if (g_wake && now - last_wake > kWakeEveryMs) {
                     last_wake = now;
                     g_wake();
