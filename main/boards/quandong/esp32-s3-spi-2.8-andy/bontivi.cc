@@ -1,6 +1,7 @@
 #include "bontivi.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -42,6 +43,13 @@ constexpr int64_t kDelayMs = 300;           // jitter buffer: everything plays t
 constexpr int64_t kAudioOutMs = 150;        // decode queue + I2S: frames wait this much more to match the sound
 constexpr int64_t kLateMs = 400;            // a packet this late moves the clock (Wi-Fi stalled)
 constexpr int64_t kAheadMs = 1500;          // a packet due this far in the future: the clock is wrong, restart it
+// Delay only ever grew (a start-up burst or a Wi-Fi stall moves the clock later, nothing moved it back), and
+// the board could end up 1.4 s behind the computer. Every kTrimEveryMs the clock is pulled back to the fastest
+// packet of that window plus kTrimKeepMs when it is more than kTrimMs behind it.
+constexpr int64_t kTrimEveryMs = 4000;
+constexpr int64_t kTrimMs = 200;
+constexpr int64_t kTrimKeepMs = 40;
+constexpr int64_t kAudioDropMs = 120;       // sound this far past its time is dropped, so the speaker catches up
 constexpr int kStatsEveryMs = 2000;
 constexpr int kWakeEveryMs = 10000;
 constexpr int kStopButtonMs = 3000;
@@ -72,6 +80,8 @@ std::deque<Frame> g_video;
 std::deque<std::unique_ptr<AudioStreamPacket>> g_audio;
 bool g_clock_set = false;
 int64_t g_base = 0;                          // local ms when the sender's pts 0 happened
+int64_t g_win_min = INT64_MAX;               // smallest (arrival - pts) in this window: the fastest packet
+int64_t g_win_start = 0;
 std::atomic<uint32_t> g_frames_in{0}, g_frames_shown{0}, g_frames_dropped{0};   // several tasks count
 
 // Decoder output, double buffered: the worker writes the back buffer, the LVGL timer swaps.
@@ -232,18 +242,36 @@ void OnBinary(int fd, uint8_t* data, size_t len) {   // takes data
         heap_caps_free(data);
         return;
     }
+    const int64_t arrival = now - pts;
     if (!g_clock_set) {
-        g_base = now - pts;
+        g_base = arrival;
         g_clock_set = true;
+        g_win_min = INT64_MAX;
+        g_win_start = now;
     } else {
         const int64_t late = now - (g_base + pts + kDelayMs);
         if (late > kLateMs) {
             g_base += late;
+            g_win_min = INT64_MAX;
+            g_win_start = now;
             ESP_LOGW(TAG, "Stream %lld ms late, moving the clock", (long long)late);
         } else if (-late > kAheadMs) {
             // Would wait seconds: the picture would freeze. Start the clock again from this packet.
             ESP_LOGW(TAG, "Packet %lld ms ahead, restarting the clock", (long long)-late);
-            g_base = now - pts;
+            g_base = arrival;
+            g_win_min = INT64_MAX;
+            g_win_start = now;
+        } else {
+            if (arrival < g_win_min) g_win_min = arrival;
+            if (now - g_win_start >= kTrimEveryMs) {
+                const int64_t extra = g_base - g_win_min;
+                if (extra > kTrimMs) {
+                    g_base = g_win_min + kTrimKeepMs;
+                    ESP_LOGI(TAG, "Delay trimmed by %lld ms", (long long)(extra - kTrimKeepMs));
+                }
+                g_win_min = INT64_MAX;
+                g_win_start = now;
+            }
         }
     }
     if (kind == 1) {
@@ -387,6 +415,8 @@ void Pump() {
             if (!g_audio.empty() && now >= g_base + g_audio.front()->timestamp + kDelayMs) {
                 packet = std::move(g_audio.front());
                 g_audio.pop_front();
+                // Queued sound plays in order whatever its time, so a late packet would keep the delay.
+                if (now > g_base + packet->timestamp + kDelayMs + kAudioDropMs) continue;
             } else {
                 // The newest frame whose time has come; older ones are dropped.
                 while (!g_video.empty() && now >= g_base + g_video.front().pts + kDelayMs + kAudioOutMs) {

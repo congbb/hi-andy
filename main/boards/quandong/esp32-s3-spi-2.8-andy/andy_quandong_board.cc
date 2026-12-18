@@ -13,6 +13,7 @@
 #include "idle_screen.h"
 #include "media_player.h"
 #include "bontivi.h"
+#include "help_view.h"
 #include "planner.h"
 #include "printer_link.h"
 #include "printer_view.h"
@@ -333,6 +334,7 @@ private:
             if (WakeScreen()) return;
             // The server page uses BOOT to change the touch direction while it is open.
             if (IdleScreen::HandleBoot()) return;
+            if (HelpView::HandleBoot()) return;
             if (PrinterView::HandleBoot()) return;
             if (BonTivi::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
@@ -536,6 +538,7 @@ public:
         InitializeHomeTools();
         MediaPlayer::RegisterMcpTools();
         BonTivi::RegisterMcpTools();
+        HelpView::RegisterMcpTools();
         Planner::RegisterMcpTools();
         Planner::GetInstance().Start();
         HomeInfo::GetInstance().Start();
@@ -544,6 +547,7 @@ public:
         {
             DisplayLockGuard lock(display_);
             BonTivi::Init(touch_ != nullptr, [this]() { WakeScreen(); });
+            HelpView::Init(touch_ != nullptr, [this]() { WakeScreen(); });
         }
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);
