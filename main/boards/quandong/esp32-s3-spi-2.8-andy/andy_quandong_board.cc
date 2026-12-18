@@ -7,6 +7,8 @@
 #include "config.h"
 #include "ble_scanner.h"
 #include "ble_audio_bridge.h"
+#include "bt_speaker.h"
+#include "bt_speaker_view.h"
 #include "improv_serial.h"
 #include "mcp_server.h"
 #include "home_info.h"
@@ -20,6 +22,7 @@
 #include "face_view.h"
 #include "power_save_timer.h"
 #include "lvgl_theme.h"
+#include <atomic>
 #include <ctime>
 
 #include <cstdio>
@@ -167,6 +170,9 @@ class AndyQuandongBoard : public WifiBoard {
 private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     Button boot_button_;
+    // Who takes the sound instead of the board's speaker: a phone over BLE, or a Bluetooth speaker bridge.
+    std::atomic<bool> phone_audio_{false};
+    std::atomic<bool> bt_speaker_audio_{false};
     LcdDisplay* display_ = nullptr;
     esp_lcd_touch_handle_t touch_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
@@ -335,6 +341,7 @@ private:
             // The server page uses BOOT to change the touch direction while it is open.
             if (IdleScreen::HandleBoot()) return;
             if (HelpView::HandleBoot()) return;
+            if (BtSpeakerView::HandleBoot()) return;
             if (PrinterView::HandleBoot()) return;
             if (BonTivi::HandleBoot()) return;
             // An alarm or timer that is ringing, or music that is playing, is stopped first.
@@ -399,7 +406,8 @@ private:
             "self.bluetooth.scan",
             "Scan for nearby Bluetooth Low Energy (BLE) devices and return them as JSON, "
             "strongest signal first. Use when the user asks to search/detect Bluetooth devices. "
-            "Note: this hardware is BLE-only and cannot see or pair with classic Bluetooth speakers.",
+            "Note: this hardware is BLE-only and cannot see or pair with classic Bluetooth speakers; "
+            "for speakers use the self.bt_speaker tools when they exist.",
             PropertyList({Property("duration_seconds", kPropertyTypeInteger, 5, 1, 30)}),
             [this](const PropertyList& properties) -> ToolResult {
                 int seconds = properties["duration_seconds"].value<int>();
@@ -513,13 +521,28 @@ private:
             []() { BleAudioBridge::GetInstance().Clear(); });
         bridge.OnConnectionChanged([this](bool connected) {
             // Silence the on-board speaker while the phone is playing (volume setting is untouched).
-            Application::GetInstance().GetAudioService().SetLocalOutputMuted(connected);
+            phone_audio_ = connected;
+            UpdateLocalMute();
             if (display_) {
                 display_->ShowNotification(connected ? "Da noi dien thoai" : "Mat ket noi dien thoai", 3000);
             }
         });
         // Start the BLE host now so the phone can find "ES3C28P" right after boot.
         BleScanner::GetInstance().Initialize();
+    }
+
+    void UpdateLocalMute() {
+        Application::GetInstance().GetAudioService().SetLocalOutputMuted(phone_audio_ || bt_speaker_audio_);
+    }
+
+    // Bluetooth speaker through the bridge board on the UART header (see bt-bridge/). The PCM itself is handed
+    // over in IdleScreen's PCM tap.
+    void InitializeBtSpeaker() {
+        BtSpeaker::Start([this](bool on) {
+            bt_speaker_audio_ = on;
+            UpdateLocalMute();
+            if (display_) display_->ShowNotification(on ? "Da noi loa Bluetooth" : "Phat ra loa cua may", 3000);
+        });
     }
 
 public:
@@ -539,6 +562,7 @@ public:
         MediaPlayer::RegisterMcpTools();
         BonTivi::RegisterMcpTools();
         HelpView::RegisterMcpTools();
+        InitializeBtSpeaker();
         Planner::RegisterMcpTools();
         Planner::GetInstance().Start();
         HomeInfo::GetInstance().Start();
@@ -548,6 +572,7 @@ public:
             DisplayLockGuard lock(display_);
             BonTivi::Init(touch_ != nullptr, [this]() { WakeScreen(); });
             HelpView::Init(touch_ != nullptr, [this]() { WakeScreen(); });
+            BtSpeakerView::Init(touch_ != nullptr, [this]() { WakeScreen(); });
         }
         ImprovSerial::Start();
         GetBacklight()->SetBrightness(100);

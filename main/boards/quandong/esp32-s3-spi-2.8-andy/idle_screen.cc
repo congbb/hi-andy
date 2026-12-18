@@ -24,6 +24,7 @@
 #include "media_player.h"
 #include "planner.h"
 #include "printer_link.h"
+#include "bt_speaker.h"
 #include "printer_view.h"
 #include "settings.h"
 
@@ -1193,6 +1194,7 @@ namespace IdleScreen {
 void Init(Display* display) {
     Application::GetInstance().GetAudioService().SetPcmTap([](const std::vector<int16_t>& pcm) {
         g_level.store(LevelOf(pcm));
+        BtSpeaker::FeedPcm(pcm);  // the only PCM tap: the Bluetooth speaker bridge gets the sound from here too
     });
     if (!display) return;
     DisplayLockGuard lock(display);

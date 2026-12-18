@@ -31,6 +31,19 @@ Khi điện thoại đang nối, loa trên mạch tự tắt tiếng và bật l
 Giới hạn: cần mở trang web trên điện thoại (Android Chrome; iPhone dùng Bluefy), trễ khoảng 0,3-0,5 s.
 Chưa kiểm thử trên mạch thật.
 
+## Phát ra loa Bluetooth qua mạch cầu (không cần điện thoại)
+Cắm một ESP32 đời đầu (ESP32 DevKit V1, ESP-WROOM-32) vào jack UART 1.25 mm 4P của mạch bằng dây 1.25 mm ra dupont cái:
+5V → VIN, GND → GND, TX (IO43) → RX2 (GPIO16), RX (IO44) → TX2 (GPIO17). Firmware của mạch cầu ở `bt-bridge/` (gốc repo).
+- `bt_speaker.cc`: UART1 1 Mbaud trên IO43/IO44 (console của firmware nằm ở USB Serial/JTAG nên hai chân này trống).
+  Lấy PCM ở `SetPcmTap` (trong `idle_screen.cc`), nhân theo âm lượng rồi gửi sang mạch cầu; mọi âm thanh (trả lời, nhạc,
+  BonTivi, tiếng bíp) đều ra loa Bluetooth. Khi loa đã nối, loa trên mạch tắt tiếng (`SetLocalOutputMuted`).
+- Tool `self.bt_speaker.scan/connect/disconnect/status` chỉ đăng ký sau lần đầu thấy mạch cầu (NVS `btspk/seen`),
+  lúc đó mạch gửi `notifications/tools/list_changed`.
+- `bt_speaker_view.cc`: trang "Loa Bluetooth" (danh sách loa, chạm để nối, Tìm loa / Ngắt / Quên loa / Đóng).
+- Giao thức: `bt_link_proto.h`, bản sao giống hệt `bt-bridge/main/bt_link_proto.h`.
+Chưa kiểm thử trên mạch thật. Lưu ý nguồn: chân 5V của jack UART lấy từ đường +5 (khi chạy pin là điện áp pin ~3,7–4,2 V),
+ổn áp AMS1117 trên DevKit có thể không đủ khi chạy pin.
+
 
 
 ## Màn hình chờ, nhắc giờ, nhạc (bản 2.x)
