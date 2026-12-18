@@ -515,7 +515,9 @@ void Worker(void*) {
                     g_wake();
                 }
             }
-            vTaskDelay(pdMS_TO_TICKS(5));
+            // At least one tick: with the 100 Hz tick pdMS_TO_TICKS(5) is 0, and this task would never let
+            // the LVGL task (lower priority, same core) draw: black screen and a watchdog warning.
+            vTaskDelay(1);
         } else {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
@@ -676,7 +678,7 @@ void Init(bool has_touch, std::function<void()> wake) {
     g_touch = has_touch;
     g_wake = std::move(wake);
     lv_timer_create(OnTick, 10, nullptr);
-    xTaskCreate(Worker, "bontivi", 8192, nullptr, 4, nullptr);
+    xTaskCreate(Worker, "bontivi", 8192, nullptr, 2, nullptr);
 }
 
 void Open() { g_open_req = true; }
